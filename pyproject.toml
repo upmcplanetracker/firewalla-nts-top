@@ -1,0 +1,63 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ntstop"
+version = "0.1.0"
+description = "top-like NTS viewer and env editor for a Firewalla running ntpd-rs."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13"
+dependencies = [
+    "textual>=8.2,<9",
+    "textual-serve>=1.1,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9",
+    "pytest-asyncio>=1.5",
+    "ruff>=0.17",
+    "mypy>=2.3",
+]
+
+[project.scripts]
+ntstop = "ntstop.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ntstop"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PL"]
+ignore = [
+    "S603",    # subprocess without shell: argv built from validated config
+    "PLR0913", # explicit arguments preferred over kwargs bags
+    "PLR2004", # magic values in tests/limits are documented inline
+    "RUF001",  # intentional Unicode (±, bars) in UI strings
+    "S101",    # assert is used only to narrow Optional types for mypy
+]
+
+[tool.ruff.lint.per-file-ignores]
+"ntstop/backends/ntpdrs.py" = ["PLR0912", "PLR0915"]  # one flat tolerant parser
+"ntstop/envfile.py" = ["PLR0911"]  # line classifier
+"tests/**" = ["E501", "S104", "S108", "PLR0915", "S607", "S311"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+packages = ["ntstop"]
+
+[[tool.mypy.overrides]]
+module = ["textual_serve.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

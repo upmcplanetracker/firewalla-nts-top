@@ -1,0 +1,29 @@
+# firewalla-nts-top: Docker Compose (rootful Docker or podman-compose).
+# Host prep (once):  mkdir -p secrets && chmod 600 secrets/fw_ssh_key
+# Settings live in .env (copy .env.example). Terminal UI:  docker exec -it firewalla-nts-top ntstop
+services:
+  firewalla-nts-top:
+    image: ghcr.io/upmcplanetracker/firewalla-nts-top:latest
+    container_name: firewalla-nts-top
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 256m
+    env_file: .env
+    environment:
+      FW_SSH_KEY: /run/secrets/fw_ssh_key
+      FW_KNOWN_HOSTS: /run/secrets/fw_known_hosts
+    volumes:
+      - ./secrets/fw_ssh_key:/run/secrets/fw_ssh_key:ro
+      - ./secrets/known_hosts:/run/secrets/fw_known_hosts:ro
+    # The web page has no login. Publish it on loopback and put an authenticating proxy in
+    # front of it, or keep it on a trusted LAN. Editing in the browser stays off unless you set
+    # CONFIG_EDIT=on and CONFIG_EDIT_WEB=on.
+    ports:
+      - "127.0.0.1:8084:8084"

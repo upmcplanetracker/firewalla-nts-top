@@ -1,0 +1,121 @@
+name: ci
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}  # never cancel a release
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install (hash-pinned)
+        run: python -m pip install --require-hashes --no-deps -r requirements-dev.txt
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: pytest -q
+
+  # The only place an image is ever built: a pushed v* tag.
+  image:
+    needs: test
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # Optional: pulls (BuildKit, QEMU, python base) count against this account instead of
+      # the runner's shared IP, which Docker Hub rate-limits. Skipped when the secret is unset.
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Log in to Docker Hub (pulls only)
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+      - name: Build amd64 for scanning
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          build-args: |
+            APT_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
+            BUILD_REF=${{ github.ref_name }}
+            BUILD_SHA=${{ github.sha }}
+          tags: ntstop:scan
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test (1000:1000, read-only rootfs, no caps)
+        run: |
+          set +e
+          docker run --rm --user 1000:1000 --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges ntstop:scan check-config
+          rc=$?
+          set -e
+          test "$rc" -eq 2   # fails fast on missing FW_HOST/key, exit 2
+          docker run --rm --user 1000:1000 --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges --entrypoint sh ntstop:scan \
+            -c 'id -u && id -g && ssh -V && getent passwd 1000'
+      - name: Trivy scan (release gate, fixable HIGH and CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0  # post-CVE-2026-33634 release; pin to SHA
+        with:
+          version: v0.77.0
+          image-ref: ntstop:scan
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: table
+          exit-code: "1"
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push (amd64 + arm64), tagged release + latest
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            APT_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
+            BUILD_REF=${{ github.ref_name }}
+            BUILD_SHA=${{ github.sha }}
+          provenance: true
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha

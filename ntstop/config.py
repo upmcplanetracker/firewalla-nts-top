@@ -1,0 +1,273 @@
+"""Environment-driven configuration.
+
+Every setting comes from the environment. Any variable may instead be supplied as
+``<NAME>_FILE`` pointing at a file whose (stripped) contents are the value. Validation is strict
+and happens once at startup; failures raise :class:`ConfigError` listing every problem, and
+values are never echoed.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+DEFAULT_WEB_BIND = "localhost:8084"
+DEFAULT_SCRIPT = "/home/pi/.firewalla/config/post_main.d/install_and_enforce_ntpd-rs.sh"
+DEFAULT_ENV_FILE = "/home/pi/.firewalla/config/ntpd-rs.env"
+DEFAULT_NTP_CTL_CONFIG = "/etc/ntpd-rs/ntp.toml"
+
+_SAFE_REMOTE_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
+_SAFE_HOST = re.compile(r"^[A-Za-z0-9.:-]+$")
+_SAFE_USER = re.compile(r"^[a-z_][a-z0-9_-]*$")
+_SAFE_LABEL = re.compile(r"^[A-Za-z0-9 ._'()-]{0,32}$")
+_SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN", re.IGNORECASE)
+TRUE_WORDS = frozenset({"1", "true", "yes", "y", "on", "enable", "enabled"})
+FALSE_WORDS = frozenset({"0", "false", "no", "n", "off", "disable", "disabled"})
+_BOOL_HINT = "must be on or off (also true/false, yes/no, 1/0, enable/disable)"
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+
+class ConfigError(Exception):
+    """The environment does not describe a valid configuration."""
+
+
+@dataclass(frozen=True)
+class Config:
+    """Validated, immutable runtime configuration."""
+
+    tz: ZoneInfo
+    tz_name: str
+    # Firewalla / SSH
+    fw_host: str
+    fw_port: int
+    fw_user: str
+    fw_name: str
+    fw_ssh_key: Path
+    fw_known_hosts: Path
+    ssh_connect_timeout: int
+    # What runs on the Firewalla
+    nts_script: str
+    nts_env_file: str
+    ntp_ctl_config: str
+    # Polling
+    poll_seconds: int
+    setup_poll_minutes: int
+    offset_warn_ms: float
+    # Editing
+    config_edit: bool
+    config_edit_web: bool
+    apply_timeout: int
+    env_backups_shown: int
+    # Web
+    web_enabled: bool
+    web_bind: str
+    web_hosts: tuple[str, ...]
+    web_port: int
+    web_public_url: str
+    # Misc
+    log_level: str = "INFO"
+    run_dir: Path = field(default=Path("/tmp/ntstop"))  # noqa: S108 - tmpfs in container
+    # (name, shown value, "set" | "default" | "file") per variable read; startup summary only
+    settings: tuple[tuple[str, str, str], ...] = field(default=(), repr=False, compare=False)
+
+    def edit_allowed(self, surface: str) -> bool:
+        """Whether config editing is on for ``surface`` (``"tui"`` or ``"web"``)."""
+        return self.config_edit and (surface != "web" or self.config_edit_web)
+
+    @property
+    def env_dir(self) -> str:
+        """Directory of the env file on the Firewalla (where stage files go)."""
+        return os.path.dirname(self.nts_env_file)
+
+
+class _Env:
+    """Reads raw values, honouring ``*_FILE`` indirection, and collects errors."""
+
+    def __init__(self, env: Mapping[str, str]) -> None:
+        self._env = env
+        self.errors: list[str] = []
+        self.seen: dict[str, tuple[str, str]] = {}
+        self._from_file: set[str] = set()
+
+    def note(self, name: str, value: object, was_set: bool) -> None:
+        """Record the effective value of ``name`` for the startup summary (secrets masked)."""
+        if name in self._from_file:
+            self.seen[name] = ("(read from file)", "file")
+        else:
+            shown = "***" if _SECRET_NAME.search(name) else str(value)
+            self.seen[name] = (shown, "set" if was_set else "default")
+
+    def raw(self, name: str) -> str | None:
+        file_var = f"{name}_FILE"
+        if self._env.get(file_var):
+            self._from_file.add(name)
+            try:
+                return Path(self._env[file_var]).read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                self.errors.append(f"{file_var}: cannot read file ({exc.strerror})")
+                return None
+            except UnicodeDecodeError:
+                self.errors.append(f"{file_var}: file is not UTF-8 text")
+                return None
+        value = self._env.get(name)
+        return value.strip() if value is not None else None
+
+    def str_(
+        self,
+        name: str,
+        default: str | None = None,
+        pattern: re.Pattern[str] | None = None,
+        choices: tuple[str, ...] | None = None,
+    ) -> str:
+        value = self.raw(name)
+        if value is None or value == "":
+            if default is None:
+                self.errors.append(f"{name}: required")
+                return ""
+            value = default
+            self.note(name, value, False)
+        else:
+            self.note(name, value, True)
+        if pattern is not None and not pattern.fullmatch(value):
+            self.errors.append(f"{name}: invalid format")
+        if choices is not None and value not in choices:
+            self.errors.append(f"{name}: must be one of {', '.join(choices)}")
+        return value
+
+    def int_(self, name: str, default: int, lo: int, hi: int) -> int:
+        value = self.raw(name)
+        if value is None or value == "":
+            self.note(name, default, False)
+            return default
+        self.note(name, value, True)
+        try:
+            parsed = int(value)
+        except ValueError:
+            self.errors.append(f"{name}: must be an integer")
+            return default
+        if not lo <= parsed <= hi:
+            self.errors.append(f"{name}: must be between {lo} and {hi}")
+        return parsed
+
+    def float_(self, name: str, default: float, lo: float, hi: float) -> float:
+        value = self.raw(name)
+        if value is None or value == "":
+            self.note(name, default, False)
+            return default
+        self.note(name, value, True)
+        try:
+            parsed = float(value)
+        except ValueError:
+            self.errors.append(f"{name}: must be a number")
+            return default
+        if not lo <= parsed <= hi:
+            self.errors.append(f"{name}: must be between {lo} and {hi}")
+        return parsed
+
+    def bool_(self, name: str, default: bool) -> bool:
+        value = self.raw(name)
+        if value is None or value == "":
+            self.note(name, str(default).lower(), False)
+            return default
+        self.note(name, value, True)
+        lowered = value.lower()
+        if lowered in TRUE_WORDS:
+            return True
+        if lowered in FALSE_WORDS:
+            return False
+        self.errors.append(f"{name}: {_BOOL_HINT}")
+        return default
+
+    def readable_file(self, name: str, default: str) -> Path:
+        value = self.str_(name, default)
+        path = Path(value)
+        if value and not os.access(path, os.R_OK):
+            self.errors.append(f"{name}: file not readable")
+        return path
+
+
+def _parse_bind(env: _Env) -> tuple[str, tuple[str, ...], int]:
+    """Parse ``WEB_BIND`` (``host:port``) into ``(raw, hosts, port)``.
+
+    ``*`` (or ``dual``) binds every interface on IPv4 and IPv6 (one socket per family);
+    ``localhost`` binds both loopbacks; otherwise an IPv4/IPv6 literal.
+    """
+    bind = env.str_("WEB_BIND", DEFAULT_WEB_BIND)
+    host, sep, port_s = bind.rpartition(":")
+    host = host.strip("[]")
+    if not sep or not host or not port_s.isdigit() or not 1 <= int(port_s) <= 65535:
+        env.errors.append("WEB_BIND: must be host:port")
+        return bind, ("127.0.0.1", "::1"), 8084
+    if host in {"*", "dual"}:
+        return bind, ("0.0.0.0", "::"), int(port_s)  # noqa: S104 - opt-in, documented
+    if host == "localhost":
+        return bind, ("127.0.0.1", "::1"), int(port_s)
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        env.errors.append("WEB_BIND: host must be *, localhost or an IPv4/IPv6 address")
+        return bind, ("127.0.0.1", "::1"), int(port_s)
+    return bind, (host,), int(port_s)
+
+
+def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> Config:
+    """Build a :class:`Config` from ``env`` (default ``os.environ``); raise :class:`ConfigError`."""
+    e = _Env(os.environ if env is None else env)
+    tz_name = e.str_("TZ", "UTC")
+    try:
+        tz = ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        e.errors.append("TZ: unknown time zone")
+        tz = ZoneInfo("UTC")
+
+    if require_ssh:
+        fw_host = e.str_("FW_HOST", None, _SAFE_HOST)
+        key = e.readable_file("FW_SSH_KEY", "/run/secrets/fw_ssh_key")
+        known = e.readable_file("FW_KNOWN_HOSTS", "/run/secrets/fw_known_hosts")
+    else:
+        fw_host = e.str_("FW_HOST", "", re.compile(r"[A-Za-z0-9.:-]*"))
+        key = Path(e.str_("FW_SSH_KEY", "/run/secrets/fw_ssh_key"))
+        known = Path(e.str_("FW_KNOWN_HOSTS", "/run/secrets/fw_known_hosts"))
+    nts_script = e.str_("NTS_SCRIPT", DEFAULT_SCRIPT, _SAFE_REMOTE_PATH)
+    nts_env_file = e.str_("NTS_ENV_FILE", DEFAULT_ENV_FILE, _SAFE_REMOTE_PATH)
+    ntp_ctl_config = e.str_("NTP_CTL_CONFIG", DEFAULT_NTP_CTL_CONFIG, _SAFE_REMOTE_PATH)
+    web_enabled = e.bool_("WEB_ENABLED", False)
+    bind, hosts, port = _parse_bind(e)
+    public = e.str_("WEB_PUBLIC_URL", "", re.compile(r"(https?://[A-Za-z0-9.\-\[\]:]+)?"))
+    level = e.str_("LOG_LEVEL", "INFO", choices=LOG_LEVELS)
+    cfg = Config(
+        tz=tz,
+        tz_name=tz_name,
+        fw_host=fw_host,
+        fw_port=e.int_("FW_PORT", 22, 1, 65535),
+        fw_user=e.str_("FW_USER", "pi", _SAFE_USER),
+        fw_name=e.str_("FW_NAME", "Firewalla", _SAFE_LABEL),
+        fw_ssh_key=key,
+        fw_known_hosts=known,
+        ssh_connect_timeout=e.int_("SSH_CONNECT_TIMEOUT", 10, 1, 120),
+        nts_script=nts_script,
+        nts_env_file=nts_env_file,
+        ntp_ctl_config=ntp_ctl_config,
+        poll_seconds=e.int_("POLL_SECONDS", 60, 10, 3600),
+        setup_poll_minutes=e.int_("SETUP_POLL_MINUTES", 5, 1, 60),
+        offset_warn_ms=e.float_("OFFSET_WARN_MS", 5.0, 0.1, 1000.0),
+        config_edit=e.bool_("CONFIG_EDIT", False),
+        config_edit_web=e.bool_("CONFIG_EDIT_WEB", False),
+        apply_timeout=e.int_("APPLY_TIMEOUT", 300, 30, 1800),
+        env_backups_shown=e.int_("ENV_BACKUPS_SHOWN", 10, 1, 50),
+        web_enabled=web_enabled,
+        web_bind=bind,
+        web_hosts=hosts,
+        web_port=port,
+        web_public_url=public,
+        log_level=level,
+        settings=tuple((k, v[0], v[1]) for k, v in sorted(e.seen.items())),
+    )
+    if e.errors:
+        raise ConfigError("; ".join(e.errors))
+    return cfg

@@ -1,0 +1,22 @@
+# How it works
+
+```
+browser / terminal --> nts-top (one process per page) --SSH--> Firewalla
+                                                               ntp-ctl status
+                                                               NTS script --status/--validate/--install-env
+```
+
+- No daemon, no database. Each terminal or browser tab runs its own process, so polling stops
+  when the page closes. Open pages share one `ntp-ctl status` answer for 15 s.
+- **Status**: `ntp-ctl status` every `POLL_SECONDS`, parsed tolerantly (unknown lines are ignored).
+- **Check**: PASS/WARN/FAIL rows built from `ntp-ctl status` and the script's `--status --json`
+  (package, daemon, env file, applied or pending, intercept rules, competing time services).
+- **Config**: edits a line-based copy of `ntpd-rs.env`. Only the known lists and settings are
+  edited; entries are checked against strict patterns so nothing shell-special can be written.
+  Files with other layouts are shown read-only.
+- **Save**: the edited text is copied to a temp file next to the env file, validated by the
+  script itself (it sources the file as root, so nothing is trusted from this side), then
+  installed with the SHA-256 of what you edited. The script refuses if the file changed
+  meanwhile and keeps a timestamped backup. **Save + apply** then runs the script's normal apply.
+- **Backend seam**: `ntstop/backends/` holds the per-daemon parser. ntpd-rs 1.x today; a Statime 2.0
+  backend can declare live reload and skip the restart.

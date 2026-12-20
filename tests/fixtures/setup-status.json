@@ -1,0 +1,88 @@
+{
+  "api": 1,
+  "now": 1797794607,
+  "script": "/home/pi/.firewalla/config/post_main.d/install_and_enforce_ntpd-rs.sh",
+  "package": {
+    "installed": false,
+    "version": ""
+  },
+  "daemon": {
+    "kind": "ntpd-rs",
+    "unit": "ntpd-rs",
+    "active": false,
+    "enabled": false,
+    "age_s": 0,
+    "config": "/etc/ntpd-rs/ntp.toml"
+  },
+  "env": {
+    "path": "/home/pi/.firewalla/config/ntpd-rs.env",
+    "exists": true,
+    "sha256": "ad62e72316af74dd4dfad3ded627e0f7c5347b553e3a7107652e266c640cd15d",
+    "mtime": 1797794607,
+    "valid": true,
+    "errors": [],
+    "warnings": [],
+    "config": {
+      "servers": [
+        {
+          "entry": "time.cloudflare.com:162.159.200.1",
+          "host": "time.cloudflare.com",
+          "ip": "162.159.200.1"
+        },
+        {
+          "entry": "ntppool1.time.nl:94.198.159.15",
+          "host": "ntppool1.time.nl",
+          "ip": "94.198.159.15"
+        },
+        {
+          "entry": "ohio.time.system76.com:3.134.129.152",
+          "host": "ohio.time.system76.com",
+          "ip": "3.134.129.152"
+        },
+        {
+          "entry": "time.cincura.net:85.163.168.227",
+          "host": "time.cincura.net",
+          "ip": "85.163.168.227"
+        },
+        {
+          "entry": "nts.teambelgium.net:62.235.216.66",
+          "host": "nts.teambelgium.net",
+          "ip": "62.235.216.66"
+        },
+        {
+          "entry": "brazil.time.system76.com:18.228.202.30",
+          "host": "brazil.time.system76.com",
+          "ip": "18.228.202.30"
+        }
+      ],
+      "pools": [],
+      "exempt": [],
+      "observation_path": "/run/ntpd-rs/observe",
+      "version": "1.9.0",
+      "deb_url": "",
+      "deb_sha256": "",
+      "verify_resolver": "1.1.1.1",
+      "ipv6_prefix": "auto"
+    }
+  },
+  "applied": {
+    "env_sha256": null,
+    "pending": null
+  },
+  "intercept": {
+    "v4": {
+      "chain": false,
+      "jump": false,
+      "rules": 0,
+      "packets": 0
+    },
+    "v6": {
+      "chain": false,
+      "jump": false,
+      "rules": 0,
+      "packets": 0
+    }
+  },
+  "hosts_block": false,
+  "competing_active": []
+}

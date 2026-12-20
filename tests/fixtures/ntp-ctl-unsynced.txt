@@ -1,0 +1,23 @@
+Synchronization status:
+        Dispersion:     16.000000s
+        Delay:          0.000000s
+        Stratum:        16
+
+
+Sources:
+
+
+Servers:
+
+192.168.1.1:123
+        Ignored                 0
+        Response send errors    0
+        NTS NAK                 0
+        Received                0
+        Accepted                0
+        Denied                  0
+        Rate limited            0
+        NTS Received            0
+        NTS Accepted            0
+        NTS Denied              0
+        NTS Rate limited        0

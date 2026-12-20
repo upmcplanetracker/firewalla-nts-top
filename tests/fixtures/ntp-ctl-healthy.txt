@@ -1,0 +1,66 @@
+Synchronization status:
+        Dispersion:     0.000137s
+        Delay:          0.024822s
+        Stratum:        2
+
+
+Sources:
+
+time.cloudflare.com:4460 162.159.200.1:123 [NTS] (1)
+        Offset:                 +0.001761
+        Uncertainty:            ±0.000346
+        Delay:                  ±0.011394
+        Poll interval:          64s
+        Missing polls:          0
+        Root dispersion:        0.000610s
+        Root delay:             0.013428s
+        NTS cookies:            8/8 available
+
+ntppool1.time.nl:4460 94.198.159.15:123 [NTS] (5)
+        Offset:                 -0.000165
+        Uncertainty:            ±0.000592
+        Delay:                  ±0.108101
+        Poll interval:          64s
+        Missing polls:          0
+        Root dispersion:        0.000015s
+        Root delay:             0.000015s
+        NTS cookies:            8/8 available
+
+ohio.time.system76.com:4460 3.134.129.152:123 [NTS] (2)
+        Offset:                 +0.000402
+        Uncertainty:            ±0.000710
+        Delay:                  ±0.031200
+        Poll interval:          128s
+        Missing polls:          1
+        Root dispersion:        0.000100s
+        Root delay:             0.001200s
+        NTS cookies:            7/8 available
+
+
+Servers:
+
+192.168.1.1:123
+        Ignored                 0
+        Response send errors    0
+        NTS NAK                 0
+        Received                311
+        Accepted                311
+        Denied                  0
+        Rate limited            0
+        NTS Received            0
+        NTS Accepted            0
+        NTS Denied              0
+        NTS Rate limited        0
+
+[fd12:3456:789a::1]:123
+        Ignored                 0
+        Response send errors    0
+        NTS NAK                 4
+        Received                12
+        Accepted                8
+        Denied                  0
+        Rate limited            0
+        NTS Received            0
+        NTS Accepted            0
+        NTS Denied              0
+        NTS Rate limited        0

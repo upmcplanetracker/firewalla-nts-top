@@ -1,0 +1,262 @@
+"""Plain data shapes shared by the backends, the Firewalla client, the checks and the UI."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+SUPPORTED_API = 1  # the NTS script's `--status --json` "api" this version understands
+
+
+@dataclass(frozen=True, slots=True)
+class SyncStatus:
+    """The "Synchronization status" block of ``ntp-ctl status``."""
+
+    dispersion: float | None = None
+    delay: float | None = None
+    stratum: int | None = None
+
+    @property
+    def synced(self) -> bool:
+        """Stratum 16 (or unknown) means not synchronized."""
+        return self.stratum is not None and self.stratum < 16
+
+
+@dataclass(frozen=True, slots=True)
+class Source:
+    """One upstream time source."""
+
+    name: str  # as ntp-ctl prints it, e.g. "time.cloudflare.com:4460"
+    address: str  # the IP:port it resolved to
+    nts: bool
+    kind: str = ""  # extra bracket text such as "NTS" or "NTS pool"
+    index: int | None = None
+    offset: float | None = None  # seconds
+    uncertainty: float | None = None
+    delay: float | None = None
+    poll_s: int | None = None
+    missing_polls: int | None = None
+    root_dispersion: float | None = None
+    root_delay: float | None = None
+    cookies: tuple[int, int] | None = None  # (available, total)
+
+    @property
+    def key(self) -> str:
+        """Stable identity across polls."""
+        return f"{self.name} {self.address}"
+
+
+@dataclass(frozen=True, slots=True)
+class ServerStats:
+    """The counters ntpd-rs keeps for one local listen address."""
+
+    address: str
+    counters: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class NtpStatus:
+    """One parsed ``ntp-ctl status`` plus what was measured around it."""
+
+    sync: SyncStatus
+    sources: tuple[Source, ...]
+    servers: tuple[ServerStats, ...]
+    fw_time: int | None = None  # Firewalla's clock (epoch) when the command ran
+    local_time: float = 0.0  # this host's clock when the answer arrived
+    rtt: float = 0.0  # seconds the whole SSH round trip took
+    used_sudo: bool = False
+
+    @property
+    def skew(self) -> float | None:
+        """Firewalla clock minus this host's clock, seconds (± half a round trip)."""
+        if self.fw_time is None:
+            return None
+        return self.fw_time - (self.local_time - self.rtt / 2)
+
+
+@dataclass(frozen=True, slots=True)
+class EnvConfig:
+    """The settings the script accepted from the env file (``config`` in its JSON)."""
+
+    servers: tuple[str, ...] = ()
+    pools: tuple[str, ...] = ()
+    exempt: tuple[str, ...] = ()
+    observation_path: str = ""
+    version: str = ""
+    deb_url: str = ""
+    deb_sha256: str = ""
+    verify_resolver: str = ""
+    ipv6_prefix: str = ""
+
+    @classmethod
+    def from_json(cls, d: dict[str, Any] | None) -> EnvConfig | None:
+        """Parse the script's ``config`` object (``None`` stays ``None``)."""
+        if not isinstance(d, dict):
+            return None
+
+        def entries(key: str) -> tuple[str, ...]:
+            raw = d.get(key)
+            if not isinstance(raw, list):
+                return ()
+            return tuple(
+                str(x.get("entry", "")) for x in raw if isinstance(x, dict) and x.get("entry")
+            )
+
+        def text(key: str) -> str:
+            return str(d.get(key) or "")
+
+        return cls(
+            servers=entries("servers"),
+            pools=entries("pools"),
+            exempt=entries("exempt"),
+            observation_path=text("observation_path"),
+            version=text("version"),
+            deb_url=text("deb_url"),
+            deb_sha256=text("deb_sha256"),
+            verify_resolver=text("verify_resolver"),
+            ipv6_prefix=text("ipv6_prefix"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Chain:
+    """State of one intercept chain."""
+
+    chain: bool = False
+    jump: bool = False
+    rules: int = 0
+    packets: int = 0
+
+    @classmethod
+    def from_json(cls, d: Any) -> Chain:
+        """Parse one of ``intercept.v4`` / ``intercept.v6``."""
+        if not isinstance(d, dict):
+            return cls()
+        return cls(
+            chain=bool(d.get("chain")),
+            jump=bool(d.get("jump")),
+            rules=_int(d.get("rules")),
+            packets=_int(d.get("packets")),
+        )
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _obj(v: Any) -> dict[str, Any]:
+    """``v`` if it is a JSON object, else an empty dict."""
+    return v if isinstance(v, dict) else {}
+
+
+@dataclass(frozen=True, slots=True)
+class SetupStatus:
+    """The script's ``--status --json``."""
+
+    api: int = 0
+    now: int = 0
+    script: str = ""
+    package_installed: bool = False
+    package_version: str = ""
+    daemon_kind: str = ""
+    daemon_unit: str = ""
+    daemon_active: bool = False
+    daemon_enabled: bool = False
+    daemon_age_s: int = 0
+    env_path: str = ""
+    env_exists: bool = False
+    env_sha256: str | None = None
+    env_mtime: int | None = None
+    env_valid: bool = False
+    env_errors: tuple[str, ...] = ()
+    env_warnings: tuple[str, ...] = ()
+    config: EnvConfig | None = None
+    applied_sha256: str | None = None
+    pending: bool | None = None
+    v4: Chain = field(default_factory=Chain)
+    v6: Chain = field(default_factory=Chain)
+    hosts_block: bool = False
+    competing_active: tuple[str, ...] = ()
+
+    @classmethod
+    def from_json(cls, d: dict[str, Any]) -> SetupStatus:
+        """Parse the document; unknown or missing keys fall back to defaults."""
+        pkg: dict[str, Any] = _obj(d.get("package"))
+        dm: dict[str, Any] = _obj(d.get("daemon"))
+        env: dict[str, Any] = _obj(d.get("env"))
+        ap: dict[str, Any] = _obj(d.get("applied"))
+        ic: dict[str, Any] = _obj(d.get("intercept"))
+
+        def strs(v: Any) -> tuple[str, ...]:
+            return tuple(str(x) for x in v) if isinstance(v, list) else ()
+
+        pending = ap.get("pending")
+        return cls(
+            api=_int(d.get("api")),
+            now=_int(d.get("now")),
+            script=str(d.get("script") or ""),
+            package_installed=bool(pkg.get("installed")),
+            package_version=str(pkg.get("version") or ""),
+            daemon_kind=str(dm.get("kind") or ""),
+            daemon_unit=str(dm.get("unit") or ""),
+            daemon_active=bool(dm.get("active")),
+            daemon_enabled=bool(dm.get("enabled")),
+            daemon_age_s=_int(dm.get("age_s")),
+            env_path=str(env.get("path") or ""),
+            env_exists=bool(env.get("exists")),
+            env_sha256=env.get("sha256") if isinstance(env.get("sha256"), str) else None,
+            env_mtime=_int(env["mtime"]) if env.get("mtime") is not None else None,
+            env_valid=bool(env.get("valid")),
+            env_errors=strs(env.get("errors")),
+            env_warnings=strs(env.get("warnings")),
+            config=EnvConfig.from_json(env.get("config")),
+            applied_sha256=ap.get("env_sha256") if isinstance(ap.get("env_sha256"), str) else None,
+            pending=pending if isinstance(pending, bool) else None,
+            v4=Chain.from_json(ic.get("v4")),
+            v6=Chain.from_json(ic.get("v6")),
+            hosts_block=bool(d.get("hosts_block")),
+            competing_active=strs(d.get("competing_active")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Validation:
+    """The script's ``--validate --json``."""
+
+    ok: bool
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    config: EnvConfig | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EnvFile:
+    """The live env file as read from the Firewalla."""
+
+    text: str
+    sha256: str
+    path: str
+
+
+@dataclass(frozen=True, slots=True)
+class Backup:
+    """A ``ntpd-rs.env.bak-*`` file next to the env file."""
+
+    name: str
+    path: str
+    mtime: int
+    size: int
+
+
+@dataclass(frozen=True, slots=True)
+class CheckRow:
+    """One line of the Check screen."""
+
+    key: str
+    title: str
+    level: str  # pass | warn | fail | info
+    detail: str = ""
+    hint: str = ""

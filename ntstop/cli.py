@@ -1,0 +1,183 @@
+"""Command-line entry points.
+
+``ntstop``              TUI (default; ``podman exec -it firewalla-nts-top ntstop``)
+``ntstop web``          serve the TUI over HTTP via textual-serve (container default)
+``ntstop check-config`` validate the environment and exit
+``ntstop healthcheck``  exit 0 if the Firewalla answers ``ntp-ctl status``
+``ntstop version``      print the version
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from ntstop import __version__, config, startup
+
+# textual-serve's page leaves the keyboard unfocused until the terminal is clicked. Focus
+# xterm's input once the app has drawn (``-first-byte`` is set by textual.js).
+_FOCUS_SCRIPT = """<script>
+new MutationObserver((_, observer) => {
+  const input = document.querySelector("#terminal .xterm-helper-textarea");
+  if (input && document.body.classList.contains("-first-byte")) {
+    input.focus();
+    observer.disconnect();
+  }
+}).observe(document.body, { subtree: true, childList: true, attributes: true });
+</script>
+"""
+
+# textual-serve sizes the terminal to ``100vh``, which on a phone includes the hidden address
+# bar, so the footer lands off screen. ``dvh`` is the visible height.
+_VIEWPORT_STYLE = """<style>
+html, body { height: 100%; overflow: hidden; }
+.textual-terminal { height: 100vh !important; height: 100dvh !important; }
+</style>
+"""
+
+
+def _with_focus_script(html: str) -> str:
+    """Add the autofocus script and the mobile-height fix to the web UI's index page."""
+    return html.replace("</body>", f"{_VIEWPORT_STYLE}{_FOCUS_SCRIPT}</body>", 1)
+
+
+class _ZoneFormatter(logging.Formatter):
+    """Log timestamps in ``TZ``, ISO 8601 with the UTC offset."""
+
+    def __init__(self, fmt: str, tz: ZoneInfo) -> None:
+        super().__init__(fmt)
+        self.tz = tz
+
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
+        """``2026-12-20T05:15:01-05:00``."""
+        return datetime.fromtimestamp(record.created, self.tz).isoformat(timespec="seconds")
+
+
+def _logging(level: str, tz: ZoneInfo) -> None:
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(_ZoneFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s", tz))
+    logging.basicConfig(level=level, handlers=[handler])
+
+
+def _load(*, require_ssh: bool) -> config.Config:
+    try:
+        return config.load(require_ssh=require_ssh)
+    except config.ConfigError as exc:
+        print(f"ntstop: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
+
+def _ui() -> int:
+    cfg = _load(require_ssh=True)
+    from ntstop.ui.app import run  # noqa: PLC0415 - keep textual out of the other commands
+
+    run(cfg)
+    return 0
+
+
+def _ui_web() -> int:
+    """The TUI as served by ``ntstop web``: same app, flagged as the web surface."""
+    cfg = _load(require_ssh=True)
+    from ntstop.ui.app import run  # noqa: PLC0415
+
+    run(cfg, surface="web")
+    return 0
+
+
+def _web() -> int:
+    cfg = _load(require_ssh=True)
+    _logging(cfg.log_level, cfg.tz)
+    log = logging.getLogger("ntstop.web")
+    from aiohttp import web  # noqa: PLC0415
+    from textual_serve.server import Server  # noqa: PLC0415
+
+    if not cfg.web_enabled:
+        log.error("WEB_ENABLED is off; set WEB_ENABLED=true to serve the web UI")
+        return 2
+    code = startup.report(cfg, log)
+    if code is not None:
+        return code
+    hosts, skipped = startup.usable_hosts(cfg)
+    for b in skipped:
+        log.warning("%s %s not available (%s); skipped", b.family, b.host, b.reason)
+    if not hosts:
+        log.error("no usable WEB_BIND address")
+        return 2
+
+    class _Serve(Server):
+        """Build the browser's websocket URL from the request, not the bind address."""
+
+        async def handle_index(self, request):  # type: ignore[no-untyped-def]
+            if not cfg.web_public_url:
+                proto = request.headers.get("X-Forwarded-Proto", request.scheme)
+                self.public_url = f"{'https' if proto == 'https' else 'http'}://{request.host}"
+            response = await super().handle_index(request)
+            if isinstance(response, web.Response) and response.text:
+                response.text = _with_focus_script(response.text)
+            return response
+
+    server = _Serve(
+        f"{sys.executable} -m ntstop ui-web",
+        host=hosts[0],
+        port=cfg.web_port,
+        title="nts-top",
+        public_url=cfg.web_public_url or None,
+    )
+    # textual-serve hands ``host`` to aiohttp, which accepts a list (one socket per address).
+    server.host = hosts  # type: ignore[assignment]
+    if not cfg.web_public_url:
+        server.public_url = " and ".join(
+            f"http://[{h}]:{cfg.web_port}" if ":" in h else f"http://{h}:{cfg.web_port}"
+            for h in hosts
+        )
+    server.serve()
+    return 0
+
+
+def _check_config() -> int:
+    cfg = _load(require_ssh=True)
+    for line in startup.summary_lines(cfg):
+        print(line)
+    print("configuration OK")
+    return 0
+
+
+def _healthcheck() -> int:
+    """Healthy when the Firewalla answers ``ntp-ctl status`` (reuses the shared 15 s cache)."""
+    cfg = _load(require_ssh=True)
+    from ntstop.fw import Firewalla, FwError  # noqa: PLC0415
+
+    try:
+        Firewalla(cfg).ntp_status()
+    except FwError as exc:
+        print(f"unhealthy: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _version() -> int:
+    print(f"nts-top {__version__}")
+    return 0
+
+
+_COMMANDS = {
+    "ui": _ui,
+    "tui": _ui,
+    "ui-web": _ui_web,
+    "web": _web,
+    "healthcheck": _healthcheck,
+    "check-config": _check_config,
+    "version": _version,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Dispatch a subcommand (default: ``ui``)."""
+    args = sys.argv[1:] if argv is None else argv
+    handler = _COMMANDS.get(args[0] if args else "ui")
+    if handler is None:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return handler()

@@ -1,0 +1,126 @@
+"""Small modal dialogs: text input, confirmation, scrollable text and a streaming run log."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import ClassVar
+
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.binding import Binding, BindingType
+from textual.containers import Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Input, RichLog, Static
+
+from ntstop.fields import FieldError
+
+
+class InputModal(ModalScreen[str | None]):
+    """Ask for one line of text; ``check`` returns the canonical value or raises ``FieldError``."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, title: str, hint: str, value: str, check: Callable[[str], str]) -> None:
+        super().__init__()
+        self._title, self._hint, self._value, self._check = title, hint, value, check
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Static(Text(self._title, style="bold"))
+            yield Static(Text(self._hint, style="dim"))
+            yield Input(value=self._value, id="value")
+            yield Static("", id="error")
+            yield Static(Text("Enter: accept   Esc: cancel", style="dim"))
+
+    def on_mount(self) -> None:
+        self.query_one(Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        try:
+            value = self._check(event.value)
+        except FieldError as exc:
+            self.query_one("#error", Static).update(Text(str(exc), style="bold red"))
+            return
+        self.dismiss(value)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class ConfirmModal(ModalScreen[bool]):
+    """Show a body and ask yes/no (``y``/``n``); the answer defaults to no."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("y", "yes", "Yes"),
+        Binding("n,escape", "no", "No"),
+    ]
+
+    def __init__(self, title: str, body: Text, question: str = "Proceed?") -> None:
+        super().__init__()
+        self._title, self._body, self._question = title, body, question
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog wide"):
+            yield Static(Text(self._title, style="bold"))
+            with VerticalScroll(classes="body"):
+                yield Static(self._body)
+            yield Static(Text(f"{self._question}  y = yes   n / Esc = no", style="bold"))
+
+    def action_yes(self) -> None:
+        self.dismiss(True)
+
+    def action_no(self) -> None:
+        self.dismiss(False)
+
+
+class TextModal(ModalScreen[None]):
+    """Scrollable read-only text (help, diff, errors)."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q,enter", "close", "Close")]
+
+    def __init__(self, title: str, body: Text) -> None:
+        super().__init__()
+        self._title, self._body = title, body
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog wide"):
+            yield Static(Text(self._title, style="bold"))
+            with VerticalScroll(classes="body"):
+                yield Static(self._body)
+            yield Static(Text("Esc / q: close", style="dim"))
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+
+class RunModal(ModalScreen[None]):
+    """Live output of a long remote command. Closes with Esc/q once it has finished."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q", "close", "Close")]
+
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self._title = title
+        self.finished = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog wide"):
+            yield Static(Text(self._title, style="bold"), id="run-title")
+            yield RichLog(id="log", wrap=True, markup=False, highlight=False)
+            yield Static(Text("running...", style="dim"), id="run-state")
+
+    def write(self, line: str, *, err: bool = False) -> None:
+        """Append one output line."""
+        self.query_one(RichLog).write(Text(line, style="yellow" if err else ""))
+
+    def done(self, ok: bool, message: str) -> None:
+        """Mark the run finished; the user may now close the window."""
+        self.finished = True
+        style = "bold green" if ok else "bold red"
+        self.query_one("#run-state", Static).update(
+            Text(f"{message}   (Esc to close)", style=style)
+        )
+
+    def action_close(self) -> None:
+        if self.finished:
+            self.dismiss(None)
