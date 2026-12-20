@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="330" font-family="monospace" font-size="14">
+<rect width="900" height="330" fill="#1e1e1e"/>
+<text x="12" y="24" fill="#ddd">nts-top 0.1.0  Firewalla (192.168.1.1)  polled 12:00:03  next in 41s</text>
+<rect x="12" y="38" width="90" height="18" fill="#ddd"/><text x="16" y="52" fill="#1e1e1e">1 Status</text>
+<text x="120" y="52" fill="#aaa">2 Check   3 Config</text>
+<text x="12" y="84" fill="#4c4" font-weight="bold">SYNCHRONIZED</text><text x="150" y="84" fill="#ddd">stratum 2   delay 24.82 ms   dispersion 0.14 ms   ssh 211 ms</text>
+<text x="12" y="116" fill="#8ac">Source                      NTS   Offset      Delay     Poll   Miss  Cookies</text>
+<text x="12" y="138" fill="#ddd">time.cloudflare.com:4460    yes   +1.76 ms    11.39 ms  64s    0     8/8</text>
+<text x="12" y="158" fill="#ddd">ntppool1.time.nl:4460       yes   -0.17 ms    28.10 ms  64s    0     8/8</text>
+<text x="12" y="178" fill="#ddd">ohio.time.system76.com:4460 yes   +0.44 ms    19.77 ms  64s    1     7/8</text>
+<text x="12" y="212" fill="#8ac">Serving on                  Received  Accepted  Denied  NTS NAK</text>
+<text x="12" y="232" fill="#ddd">192.168.1.1:123             311       311       0       0</text>
+<text x="12" y="252" fill="#ddd">[fd12:3456:789a::1]:123     57        53        0       <tspan fill="#cc4">4</tspan></text>
+<text x="12" y="312" fill="#888">1 Status 2 Check 3 Config r Refresh p Pause v Verify servers ? Help q Quit</text>
+</svg>

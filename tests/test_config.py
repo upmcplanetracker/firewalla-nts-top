@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from ntstop import config
+
+
+def test_defaults(make_cfg) -> None:
+    cfg = make_cfg()
+    assert cfg.poll_seconds == 60
+    assert cfg.web_port == 8084
+    assert cfg.web_hosts == ("127.0.0.1", "::1")
+    assert not cfg.config_edit
+    assert cfg.nts_script.endswith("install_and_enforce_ntpd-rs.sh")
+    assert cfg.env_dir == "/home/pi/.firewalla/config"
+
+
+def test_edit_gating(make_cfg) -> None:
+    off = make_cfg()
+    assert not off.edit_allowed("tui")
+    assert not off.edit_allowed("web")
+    tui_only = make_cfg(CONFIG_EDIT="on")
+    assert tui_only.edit_allowed("tui")
+    assert not tui_only.edit_allowed("web")
+    both = make_cfg(CONFIG_EDIT="yes", CONFIG_EDIT_WEB="1")
+    assert both.edit_allowed("web")
+    assert not make_cfg(CONFIG_EDIT_WEB="on").edit_allowed("tui")
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("FW_HOST", "bad host"),
+        ("FW_USER", "Root!"),
+        ("POLL_SECONDS", "5"),
+        ("POLL_SECONDS", "abc"),
+        ("NTS_SCRIPT", "relative/path.sh"),
+        ("NTS_ENV_FILE", "/tmp/x;rm"),
+        ("CONFIG_EDIT", "maybe"),
+        ("WEB_BIND", "nonsense"),
+        ("WEB_BIND", "example.com:80"),
+        ("TZ", "Not/AZone"),
+        ("LOG_LEVEL", "LOUD"),
+        ("WEB_PUBLIC_URL", "ftp://x"),
+    ],
+)
+def test_rejects(make_cfg, name: str, value: str) -> None:
+    with pytest.raises(config.ConfigError) as exc:
+        make_cfg(**{name: value})
+    assert name in str(exc.value)
+    assert value not in str(exc.value)  # values are never echoed
+
+
+def test_lists_every_problem(make_cfg) -> None:
+    with pytest.raises(config.ConfigError) as exc:
+        make_cfg(POLL_SECONDS="1", FW_PORT="0")
+    assert "POLL_SECONDS" in str(exc.value)
+    assert "FW_PORT" in str(exc.value)
+
+
+def test_bind_forms(make_cfg) -> None:
+    assert make_cfg(WEB_BIND="*:9000").web_hosts == ("0.0.0.0", "::")
+    assert make_cfg(WEB_BIND="[::1]:9000").web_hosts == ("::1",)
+    assert make_cfg(WEB_BIND="10.0.0.5:9000").web_port == 9000
+
+
+def test_file_indirection(make_cfg, tmp_path: Path) -> None:
+    f = tmp_path / "host"
+    f.write_text("192.0.2.9\n")
+    cfg = make_cfg(FW_HOST_FILE=str(f))
+    assert cfg.fw_host == "192.0.2.9"
+    assert ("FW_HOST", "(read from file)", "file") in cfg.settings
+
+
+def test_missing_host_only_matters_for_ssh() -> None:
+    with pytest.raises(config.ConfigError):
+        config.load({})
+    assert config.load({}, require_ssh=False).fw_host == ""

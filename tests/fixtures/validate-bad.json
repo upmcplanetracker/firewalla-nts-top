@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "ok": false,
+  "errors": [
+    "Malformed NTPD_RS_NTS_SERVERS entry 'bad host' (expected hostname:ip or hostname, with a valid IPv4/IPv6 address)."
+  ],
+  "warnings": [],
+  "config": null
+}
