@@ -11,6 +11,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical
+from textual.css.query import NoMatches
 from textual.widgets import ContentSwitcher, DataTable, Footer, Static
 
 from ntstop import __version__, checks, fields
@@ -226,6 +227,8 @@ class NtsTopApp(App[None]):
     # ------------------------------------------------------------------ polling
 
     def _tick(self, *, force: bool = False) -> None:
+        if not self.is_running or not self.screen_stack or not self.screen.query("#head"):
+            return  # the timer can fire while the app is starting or shutting down
         now = time.monotonic()
         if not self.paused or force:
             if now >= self._next_ntp and not self._busy_ntp:
@@ -250,6 +253,8 @@ class NtsTopApp(App[None]):
 
     def _ntp_done(self, result: NtpStatus | None, error: str) -> None:
         self._busy_ntp = False
+        if not self.is_running:
+            return
         self._next_ntp = time.monotonic() + self.cfg.poll_seconds
         self.last_poll = time.time()
         self.ntp_error = error
@@ -275,6 +280,8 @@ class NtsTopApp(App[None]):
 
     def _setup_done(self, result: SetupStatus | None, error: str) -> None:
         self._busy_setup = False
+        if not self.is_running:
+            return
         self._next_setup = time.monotonic() + self.cfg.setup_poll_minutes * 60
         self.setup_error = error
         if result is not None:
@@ -299,7 +306,10 @@ class NtsTopApp(App[None]):
             t.append(f"  clock skew {self.ntp.skew:+.1f}s", style="dim")
         if self.ntp_error:
             t.append(f"\n{self.ntp_error}", style="bold red")
-        self.query_one("#head", Static).update(t)
+        try:
+            self.query_one("#head", Static).update(t)
+        except NoMatches:
+            return  # shutting down
 
     def _draw_status(self) -> None:
         n = self.ntp
