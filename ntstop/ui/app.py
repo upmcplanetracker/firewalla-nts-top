@@ -431,18 +431,26 @@ class NtsTopApp(App[None]):
         sync.update(t)
         for s in n.sources:
             cookies = f"{s.cookies[0]}/{s.cookies[1]}" if s.cookies else "-"
-            bad = (s.missing_polls or 0) >= checks.MISSING_POLLS_BAD or s.offset is None
-            style = "red" if bad else ""
+            missing = s.missing_polls or 0
+            miss_bad = missing >= checks.MISSING_POLLS_BAD
+            no_offset = s.offset is None
+            # Cookies only matter for NTS sources; none left is as bad as a dead source.
+            no_cookies = s.nts and (s.cookies is None or s.cookies[0] < 1)
+            few_cookies = s.nts and s.cookies is not None and 1 <= s.cookies[0] < checks.LOW_COOKIES
+            bad = miss_bad or no_offset or no_cookies
             src.add_row(
-                Text(s.name, style=style),
+                Text(s.name, style="red" if bad else ""),
                 Text(s.address),  # plain Text: a str cell is parsed as markup, eating "[v6]:123"
-                "yes" if s.nts else Text("NO", style="yellow"),
-                fmt_off(s.offset),
-                fmt_ms(s.uncertainty),
-                fmt_ms(s.delay),
-                f"{s.poll_s}s" if s.poll_s is not None else "-",
-                str(s.missing_polls if s.missing_polls is not None else "-"),
-                cookies,
+                Text("yes") if s.nts else Text("NO", style="yellow"),
+                Text(fmt_off(s.offset), style="bold red" if no_offset else ""),
+                Text(fmt_ms(s.uncertainty)),
+                Text(fmt_ms(s.delay)),
+                Text(f"{s.poll_s}s" if s.poll_s is not None else "-"),
+                Text(
+                    str(s.missing_polls if s.missing_polls is not None else "-"),
+                    style="bold red" if miss_bad else "yellow" if missing else "",
+                ),
+                Text(cookies, style="bold red" if no_cookies else "yellow" if few_cookies else ""),
             )
         for v in n.servers:
             c = v.counters

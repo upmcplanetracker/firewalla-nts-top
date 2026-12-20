@@ -311,3 +311,19 @@ async def test_ipv6_listener_and_source_addresses_are_shown(fake_fw: FakeFw) -> 
         cells = [str(srv.get_cell_at(Coordinate(r, 0))) for r in range(srv.row_count)]
         assert "192.168.1.1:123" in cells
         assert "[fd12:3456:789a::1]:123" in cells  # brackets must not be eaten as markup
+
+
+async def test_bad_source_marks_the_cause_in_red(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await settle(pilot, lambda: app.ntp is not None)
+        assert app.ntp is not None
+        src = app.ntp.sources[0]
+        object.__setattr__(src, "missing_polls", 5)
+        object.__setattr__(src, "cookies", (0, 8))
+        app._draw_status()
+        t = app.query_one("#sources", DataTable)
+        miss, cookies = t.get_cell_at(Coordinate(0, 7)), t.get_cell_at(Coordinate(0, 8))
+        assert "red" in str(miss.style)
+        assert "red" in str(cookies.style)
+        assert "red" in str(t.get_cell_at(Coordinate(0, 0)).style)
