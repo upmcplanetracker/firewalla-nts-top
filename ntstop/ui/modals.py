@@ -73,6 +73,36 @@ class ConfirmModal(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class ReviewModal(ModalScreen[str | None]):
+    """Show the pending changes and pick what to do: ``"apply"``, ``"save"`` or ``None``."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("a", "choose('apply')", "Save and apply"),
+        Binding("w", "choose('save')", "Save only"),
+        Binding("n,escape", "choose('')", "Cancel"),
+    ]
+
+    def __init__(self, title: str, body: Text) -> None:
+        super().__init__()
+        self._title, self._body = title, body
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog wide"):
+            yield Static(Text(self._title, style="bold"))
+            with VerticalScroll(classes="body"):
+                yield Static(self._body)
+            yield Static(
+                Text(
+                    "a = save and apply (restarts ntpd-rs, rewrites firewall rules)\n"
+                    "w = save only (install the file, do not apply)   n / Esc = cancel",
+                    style="bold",
+                )
+            )
+
+    def action_choose(self, choice: str) -> None:
+        self.dismiss(choice or None)
+
+
 class TextModal(ModalScreen[None]):
     """Scrollable read-only text (help, diff, errors)."""
 
@@ -94,13 +124,17 @@ class TextModal(ModalScreen[None]):
 
 
 class RunModal(ModalScreen[None]):
-    """Live output of a long remote command. Closes with Esc/q once it has finished."""
+    """Live output of a remote command. Blocks all keys until it has finished, then Esc/q closes.
+
+    With ``close_after`` a successful run closes itself after that many seconds.
+    """
 
     BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q", "close", "Close")]
 
-    def __init__(self, title: str) -> None:
+    def __init__(self, title: str, close_after: float | None = None) -> None:
         super().__init__()
         self._title = title
+        self._close_after = close_after
         self.finished = False
 
     def compose(self) -> ComposeResult:
@@ -120,6 +154,8 @@ class RunModal(ModalScreen[None]):
         self.query_one("#run-state", Static).update(
             Text(f"{message}   (Esc to close)", style=style)
         )
+        if ok and self._close_after is not None:
+            self.set_timer(self._close_after, self.action_close)
 
     def action_close(self) -> None:
         if self.finished:

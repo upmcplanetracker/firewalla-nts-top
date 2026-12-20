@@ -12,14 +12,16 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical
 from textual.css.query import NoMatches
-from textual.widgets import ContentSwitcher, DataTable, Footer, Static
+from textual.screen import ModalScreen
+from textual.widgets import ContentSwitcher, DataTable, Static
 
 from ntstop import __version__, checks, fields
 from ntstop.config import Config
 from ntstop.envfile import ARRAYS, SCALARS, EnvDoc, EnvEditError
 from ntstop.fw import Firewalla, FwError
 from ntstop.model import Backup, EnvFile, NtpStatus, SetupStatus
-from ntstop.ui.modals import ConfirmModal, InputModal, RunModal, TextModal
+from ntstop.ui.modals import ConfirmModal, InputModal, ReviewModal, RunModal, TextModal
+from ntstop.ui.widgets import KeyBar, flow
 
 log = logging.getLogger("ntstop.ui")
 
@@ -38,13 +40,16 @@ ARRAY_HINT = {
 }
 HELP = """\
 VIEWS            1 Status   2 Check   3 Config   ? this help   q quit
-ALL VIEWS        r refresh now (also re-reads the setup)   p pause / resume polling
+ALL VIEWS        r refresh now (opens a log; keys are locked until it finishes)
+                 p pause / resume polling (the bottom bar stays lit while paused)
                  v run --verify-sources on the Firewalla (read-only; shows dead servers)
 CONFIG (editing must be switched on with CONFIG_EDIT[_WEB])
-                 a add   e/Enter edit   x delete   Space enable/disable   [ ] move up/down
+                 a add   e/Enter edit   x delete   Space enable/disable
+                 [ or K move up   ] or J move down
+                 Any change shows UNSAVED CHANGES in the top bar. Then:
+                 s review and save (shows the diff, then a = apply, w = save only)
                  d show changes   u discard changes and re-read   b restore a backup
-                 W save only (install the file, do not apply)
-                 S save and apply (restarts ntpd-rs, rewrites the firewall rules)
+                 W save only without review   S save and apply without review
 
 WHAT RUNS WHERE (all over SSH as the Firewalla user, nothing is installed there)
   every POLL_SECONDS     ntp-ctl status           (read-only)
@@ -83,7 +88,7 @@ class NtsTopApp(App[None]):
 
     TITLE = "nts-top"
     CSS = """
-    #head { height: auto; padding: 0 1; background: $boost; }
+    #head { height: auto; min-height: 1; padding: 0 1; background: $boost; }
     #views { height: 1; padding: 0 1; }
     .pane { height: 1fr; }
     #sync { height: auto; padding: 0 1; }
@@ -111,8 +116,9 @@ class NtsTopApp(App[None]):
         Binding("e,enter", "cfg_edit", "Edit"),
         Binding("x", "cfg_delete", "Delete"),
         Binding("space", "cfg_toggle", "On/off"),
-        Binding("left_square_bracket", "cfg_move(-1)", "Up", key_display="["),
-        Binding("right_square_bracket", "cfg_move(1)", "Down", key_display="]"),
+        Binding("left_square_bracket,K,shift+up", "cfg_move(-1)", "Up", key_display="["),
+        Binding("right_square_bracket,J,shift+down", "cfg_move(1)", "Down", key_display="]"),
+        Binding("s", "cfg_review", "Review+save"),
         Binding("d", "cfg_diff", "Changes"),
         Binding("u", "cfg_discard", "Discard"),
         Binding("b", "cfg_backups", "Backups"),
@@ -140,6 +146,7 @@ class NtsTopApp(App[None]):
         self._busy_ntp = False
         self._busy_setup = False
         self._busy_save = False
+        self._busy_refresh = False
         self.env: EnvFile | None = None
         self.doc: EnvDoc | None = None
         self.env_error = ""
@@ -166,7 +173,7 @@ class NtsTopApp(App[None]):
             with Vertical(id="config", classes="pane"):
                 yield DataTable(id="cfg", cursor_type="row", zebra_stripes=True)
                 yield Static(id="cfgnote")
-        yield Footer()
+        yield KeyBar(id="keys")
 
     def on_mount(self) -> None:
         self.sub_title = self.cfg.fw_name
@@ -183,10 +190,43 @@ class NtsTopApp(App[None]):
         self._tick()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        """Show config keys only on the Config view while editing is on."""
+        """Lock the app keys while a dialog is open; show config keys only where they apply."""
+        if isinstance(self.screen, ModalScreen):
+            return False  # a running refresh/save/verify must not be re-triggered underneath
+        if action == "cfg_review":
+            return self.can_edit and self.doc is not None and self.doc.editable and self.doc.dirty
         if action.startswith("cfg_"):
             return self.view == "config" and self.can_edit
         return True
+
+    async def run_action(self, action: Any, default_namespace: Any = None, *args: Any) -> bool:
+        """Flash the bottom bar whenever one of the app's own keys fires."""
+        if default_namespace is self and isinstance(action, str):
+            self.query_one(KeyBar).flash()
+        return await super().run_action(action, default_namespace, *args)
+
+    def on_resize(self) -> None:
+        """Re-flow the top bar to the new width (the key bar does its own)."""
+        self._draw_head()
+
+    async def action_quit(self) -> None:
+        """Quit, asking first when there are unsaved config changes."""
+        if self.doc is not None and self.doc.dirty:
+
+            def done(yes: bool | None) -> None:
+                if yes:
+                    self.exit()
+
+            self.push_screen(
+                ConfirmModal(
+                    "Unsaved changes",
+                    self._diff_text(self.doc),
+                    "Quit and lose these changes?",
+                ),
+                done,
+            )
+            return
+        self.exit()
 
     # ------------------------------------------------------------------ views
 
@@ -217,12 +257,52 @@ class NtsTopApp(App[None]):
         self.paused = not self.paused
         if not self.paused:
             self._next_ntp = 0.0
+        self.query_one(KeyBar).set_lit(self.paused)
         self._draw_head()
 
     def action_refresh(self) -> None:
-        """Poll now."""
-        self._next_ntp = self._next_setup = 0.0
-        self._tick(force=True)
+        """Poll now in a log window; every key is locked until it has finished."""
+        if self._busy_refresh:
+            return
+        self._busy_refresh = True
+        self._busy_ntp = self._busy_setup = True  # keep the timer from polling underneath
+        modal = RunModal("Refresh", close_after=1.0)
+        self.push_screen(modal)
+
+        def say(line: str, err: bool = False) -> None:
+            self.call_from_thread(modal.write, line, err=err)
+
+        def work() -> None:
+            ok = True
+            say(f"ntp-ctl status on {self.cfg.fw_host} ...")
+            try:
+                ntp = self.fw.ntp_status(force=True)
+                say(
+                    f"  {len(ntp.sources)} sources, {len(ntp.servers)} listeners, "
+                    f"{'synchronized' if ntp.sync.synced else 'NOT synchronized'}, "
+                    f"ssh {ntp.rtt * 1000:.0f} ms"
+                )
+                self.call_from_thread(self._ntp_done, ntp, "")
+            except FwError as exc:
+                ok = False
+                say(f"  failed: {exc}", True)
+                self.call_from_thread(self._ntp_done, None, str(exc))
+            say("setup status (--status --json) ...")
+            try:
+                setup = self.fw.setup_status()
+                say("  ok")
+                self.call_from_thread(self._setup_done, setup, "")
+            except FwError as exc:
+                ok = False
+                say(f"  failed: {exc}", True)
+                self.call_from_thread(self._setup_done, None, str(exc))
+            self.call_from_thread(self._refresh_done, modal, ok)
+
+        self.run_worker(work, thread=True, group="refresh")
+
+    def _refresh_done(self, modal: RunModal, ok: bool) -> None:
+        self._busy_refresh = False
+        modal.done(ok, "refreshed" if ok else "refresh finished with errors")
 
     # ------------------------------------------------------------------ polling
 
@@ -293,23 +373,40 @@ class NtsTopApp(App[None]):
     # ------------------------------------------------------------------ drawing
 
     def _draw_head(self) -> None:
-        t = Text()
-        t.append(f"nts-top {__version__}", style="bold")
-        t.append(f"  {self.cfg.fw_name} ({self.cfg.fw_host})")
+        try:
+            head = self.query_one("#head", Static)
+        except NoMatches:
+            return  # starting up or shutting down
+        width = head.size.width or 80
+        segs = [
+            Text(f"nts-top {__version__}", style="bold"),
+            Text(f"{self.cfg.fw_name} ({self.cfg.fw_host})"),
+        ]
         if self.paused:
-            t.append("  PAUSED", style="bold yellow")
+            segs.append(Text("PAUSED", style="bold yellow"))
         elif self.last_poll:
             left = max(int(self._next_ntp - time.monotonic()), 0)
-            t.append(f"  polled {datetime.fromtimestamp(self.last_poll, self.cfg.tz):%H:%M:%S}")
-            t.append(f"  next in {left}s", style="dim")
+            at = datetime.fromtimestamp(self.last_poll, self.cfg.tz)
+            segs.append(Text(f"polled {at:%H:%M:%S}"))
+            segs.append(Text(f"next in {left}s", style="dim"))
         if self.ntp is not None and self.ntp.skew is not None:
-            t.append(f"  clock skew {self.ntp.skew:+.1f}s", style="dim")
+            segs.append(Text(f"clock skew {self.ntp.skew:+.1f}s", style="dim"))
+        t = flow(segs, width)
+        if self.doc is not None and self.doc.dirty:
+            hint = "s review and save   d changes   u discard"
+            t.append("\n")
+            t.append_text(
+                flow(
+                    [
+                        Text(" UNSAVED CHANGES ", style="bold black on yellow"),
+                        Text(hint, style="yellow"),
+                    ],
+                    width,
+                )
+            )
         if self.ntp_error:
             t.append(f"\n{self.ntp_error}", style="bold red")
-        try:
-            self.query_one("#head", Static).update(t)
-        except NoMatches:
-            return  # shutting down
+        head.update(t)
 
     def _draw_status(self) -> None:
         n = self.ntp
@@ -338,7 +435,7 @@ class NtsTopApp(App[None]):
             style = "red" if bad else ""
             src.add_row(
                 Text(s.name, style=style),
-                s.address,
+                Text(s.address),  # plain Text: a str cell is parsed as markup, eating "[v6]:123"
                 "yes" if s.nts else Text("NO", style="yellow"),
                 fmt_off(s.offset),
                 fmt_ms(s.uncertainty),
@@ -353,7 +450,7 @@ class NtsTopApp(App[None]):
             known = {"Received", "Accepted", "Denied", "NTS NAK"}
             other = sum(x for k, x in c.items() if k not in known)
             srv.add_row(
-                v.address,
+                Text(v.address),
                 str(c.get("Received", 0)),
                 str(c.get("Accepted", 0)),
                 str(c.get("Denied", 0)),
@@ -375,7 +472,10 @@ class NtsTopApp(App[None]):
         table.clear()
         for r in rows:
             table.add_row(
-                Text(LEVEL_MARK[r.level], style=LEVEL_STYLE[r.level]), r.title, r.detail, key=r.key
+                Text(LEVEL_MARK[r.level], style=LEVEL_STYLE[r.level]),
+                Text(r.title),
+                Text(r.detail),
+                key=r.key,
             )
         if rows:
             table.move_cursor(row=min(keep, len(rows) - 1))
@@ -435,7 +535,7 @@ class NtsTopApp(App[None]):
         table.clear()
         for key, kind, entry, state in self._config_rows():
             style = "dim strike" if state == "disabled" else ""
-            table.add_row(kind, Text(entry, style=style), state, key=key)
+            table.add_row(Text(kind), Text(entry, style=style), Text(state), key=key)
         if table.row_count:
             table.move_cursor(row=min(keep, table.row_count - 1))
         note = Text()
@@ -453,10 +553,11 @@ class NtsTopApp(App[None]):
             note.append("\n".join(self.doc.problems[:6]), style="yellow")
         elif self.doc.dirty:
             note.append("UNSAVED CHANGES", style="bold yellow")
-            note.append("  d changes   W save   S save and apply   u discard")
+            note.append("  s review and save   d changes   u discard")
         else:
             note.append("no changes", style="dim")
         self.query_one("#cfgnote", Static).update(note)
+        self._draw_head()
 
     # ------------------------------------------------------------------ verify
 
@@ -533,6 +634,7 @@ class NtsTopApp(App[None]):
         except EnvEditError as exc:
             self.notify(str(exc), severity="error")
         self._draw_config()
+        self.refresh_bindings()  # shows or hides "Review+save"
 
     def action_cfg_add(self) -> None:
         """Add an entry to the list of the highlighted row (servers by default)."""
@@ -653,6 +755,7 @@ class NtsTopApp(App[None]):
         self.env_error = ""
         self._draw_config()
         self._load_env()
+        self.refresh_bindings()
 
     def action_cfg_backups(self) -> None:
         """Restore one of the backups the script keeps next to the env file."""
@@ -694,8 +797,15 @@ class NtsTopApp(App[None]):
 
         self.push_screen(ConfirmModal("Restore backup", body, "Restore and apply?"), done)
 
+    def action_cfg_review(self) -> None:
+        """Validate, show the changes, then choose save+apply, save only or cancel."""
+        self._start_validate("review")
+
     def action_cfg_save(self, apply: bool) -> None:
         """Validate with the script, show the changes and install (optionally apply)."""
+        self._start_validate("apply" if apply else "save")
+
+    def _start_validate(self, mode: str) -> None:
         doc = self._need_doc()
         if doc is None or self._busy_save:
             return
@@ -709,14 +819,14 @@ class NtsTopApp(App[None]):
             try:
                 result = self.fw.validate(text)
             except FwError as exc:
-                self.call_from_thread(self._validated, text, None, str(exc), apply)
+                self.call_from_thread(self._validated, text, None, str(exc), mode)
                 return
-            self.call_from_thread(self._validated, text, result, "", apply)
+            self.call_from_thread(self._validated, text, result, "", mode)
 
         self.notify("Validating on the Firewalla...")
         self.run_worker(work, thread=True, group="validate")
 
-    def _validated(self, text: str, result: Any, error: str, apply: bool) -> None:
+    def _validated(self, text: str, result: Any, error: str, mode: str) -> None:
         self._busy_save = False
         doc = self.doc
         if doc is None:
@@ -733,6 +843,15 @@ class NtsTopApp(App[None]):
         if result.warnings:
             body.append("\nWarnings from the script:\n", style="bold yellow")
             body.append("\n".join(f"- {w}" for w in result.warnings))
+        if mode == "review":
+
+            def chosen(choice: str | None) -> None:
+                if choice:
+                    self._run_install(text, apply=choice == "apply")
+
+            self.push_screen(ReviewModal("Review and save", body), chosen)
+            return
+        apply = mode == "apply"
         question = (
             "Save and apply? (restarts ntpd-rs, rewrites the firewall rules)"
             if apply
@@ -785,6 +904,7 @@ class NtsTopApp(App[None]):
         self._next_ntp = self._next_setup = 0.0
         self._load_env()
         self._tick(force=True)
+        self.refresh_bindings()
 
 
 def run(cfg: Config, surface: str = "tui") -> None:
