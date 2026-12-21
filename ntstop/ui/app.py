@@ -8,10 +8,11 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any, ClassVar
 
+from rich.style import Style
 from rich.text import Text
 from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding, BindingType
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.widgets import ContentSwitcher, DataTable, Static
@@ -39,6 +40,11 @@ ARRAY_HINT = {
     "NTPD_RS_NTS_POOLS": "address[:count[:srv|nosrv]]   e.g. srv.sectime.org.",
     "NTPD_RS_INTERCEPT_EXEMPT": "MAC, IP or IP/prefix whose NTP is not redirected",
 }
+LINKS = (
+    ("GitHub", "https://github.com/upmcplanetracker/firewalla-nts-top"),
+    ("Statime", "https://trifectatech.org/projects/statime/"),
+)
+LINKS_MIN_WIDTH = 70  # below this the links are hidden so they never squeeze the status line
 HELP = """\
 VIEWS            1 Status   2 Check   3 Config   ? this help   q quit
 ALL VIEWS        r refresh now (opens a log; keys are locked until it finishes)
@@ -89,8 +95,11 @@ class NtsTopApp(App[None]):
 
     TITLE = "nts-top"
     CSS = """
-    #head { height: auto; min-height: 1; padding: 0 1; background: $boost; }
+    #top { height: auto; background: $boost; }
+    #head { width: 1fr; height: auto; min-height: 1; padding: 0 1; }
+    #links { width: auto; height: 1; padding: 0 1; }
     #views { height: 1; padding: 0 1; }
+    ContentSwitcher { height: 1fr; }
     .pane { height: 1fr; }
     #sync { height: auto; padding: 0 1; }
     #sources { height: auto; max-height: 14; }
@@ -162,7 +171,9 @@ class NtsTopApp(App[None]):
         return self.cfg.edit_allowed(self.surface)
 
     def compose(self) -> ComposeResult:
-        yield Static(id="head")
+        with Horizontal(id="top"):
+            yield Static(id="head")
+            yield Static(self._links_text(), id="links")
         yield Static(id="views")
         with ContentSwitcher(initial="status"):
             with Vertical(id="status", classes="pane"):
@@ -221,8 +232,30 @@ class NtsTopApp(App[None]):
         else:
             self.action_show_help_panel()
 
+    @staticmethod
+    def _links_text() -> Text:
+        """Clickable links for the top right corner (OSC 8 in terminals, click in the browser)."""
+        t = Text()
+        for i, (label, url) in enumerate(LINKS):
+            if i:
+                t.append("  ")
+            t.append(
+                label,
+                style=Style(
+                    link=url,
+                    underline=True,
+                    color="cyan",
+                    meta={"@click": f"app.open_url({url!r})"},
+                ),
+            )
+        return t
+
     def on_resize(self) -> None:
         """Re-flow the top bar to the new width (the key bar does its own)."""
+        try:
+            self.query_one("#links", Static).display = self.size.width >= LINKS_MIN_WIDTH
+        except NoMatches:
+            return
         self._draw_head()
 
     async def action_quit(self) -> None:
