@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -157,6 +158,35 @@ def _obj(v: Any) -> dict[str, Any]:
 
 
 @dataclass(frozen=True, slots=True)
+class LastInstall:
+    """The script's record of its last ``--install-env`` (``last_install`` in ``--status``)."""
+
+    started: int = 0
+    finished: int = 0
+    installed: bool = False
+    changed: bool = False
+    apply: bool = False
+    rc: int = 0
+    backup: str = ""
+
+    @classmethod
+    def from_json(cls, d: Any) -> LastInstall | None:
+        """Parse the object; anything else is ``None``."""
+        if not isinstance(d, dict):
+            return None
+        backup = d.get("backup")
+        return cls(
+            started=_int(d.get("started")),
+            finished=_int(d.get("finished")),
+            installed=bool(d.get("installed")),
+            changed=bool(d.get("changed")),
+            apply=bool(d.get("apply")),
+            rc=_int(d.get("rc")),
+            backup=backup if isinstance(backup, str) else "",
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class SetupStatus:
     """The script's ``--status --json``."""
 
@@ -184,6 +214,9 @@ class SetupStatus:
     v6: Chain = field(default_factory=Chain)
     hosts_block: bool = False
     competing_active: tuple[str, ...] = ()
+    features: tuple[str, ...] = ()  # optional script extras, e.g. "lock-wait"
+    env_legacy: bool = False  # the env file in use is the one Firewalla deletes at reboot
+    last_install: LastInstall | None = None
 
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> SetupStatus:
@@ -223,6 +256,9 @@ class SetupStatus:
             v6=Chain.from_json(ic.get("v6")),
             hosts_block=bool(d.get("hosts_block")),
             competing_active=strs(d.get("competing_active")),
+            features=strs(d.get("features")),
+            env_legacy=env.get("legacy") is True,
+            last_install=LastInstall.from_json(d.get("last_install")),
         )
 
 
@@ -238,11 +274,12 @@ class Validation:
 
 @dataclass(frozen=True, slots=True)
 class EnvFile:
-    """The live env file as read from the Firewalla."""
+    """The live env file as read from the Firewalla (``exists`` False: none yet, hash ``none``)."""
 
     text: str
     sha256: str
     path: str
+    exists: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,8 +288,20 @@ class Backup:
 
     name: str
     path: str
-    mtime: int
+    mtime: int  # of the content: ``cp -p`` keeps the old file's time
     size: int
+
+    @property
+    def stamp(self) -> str:
+        """When the backup was made, (name, Firewalla local time): ``YYYY-MM-DD HH:MM:SS``."""
+        m = re.search(r"bak-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})", self.name)
+        return f"{m[1]}-{m[2]}-{m[3]} {m[4]}:{m[5]}:{m[6]}" if m else ""
+
+    @property
+    def order(self) -> tuple[str, int]:
+        """Sort key: creation stamp, then the ``-PID`` suffix of a same-second backup."""
+        m = re.search(r"bak-(\d{8}-\d{6})(?:-(\d+))?$", self.name)
+        return (m[1], int(m[2] or 0)) if m else ("", 0)
 
 
 @dataclass(frozen=True, slots=True)

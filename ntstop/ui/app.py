@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import deque
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Any, ClassVar
@@ -21,10 +22,17 @@ from ntstop import __version__, checks, envfile, fields
 from ntstop.config import Config
 from ntstop.envfile import ARRAYS, SCALARS, EnvDoc, EnvEditError
 from ntstop.fw import Firewalla, FwError, InstallResult, validation_mismatch
-from ntstop.lan import LanClient
+from ntstop.lan import LanClient, LanSummary, summarize
 from ntstop.model import Backup, EnvFile, NtpStatus, SetupStatus
 from ntstop.remote import RemoteError
-from ntstop.ui.modals import ConfirmModal, InputModal, ReviewModal, RunModal, TextModal
+from ntstop.ui.modals import (
+    ConfirmModal,
+    InputModal,
+    PickModal,
+    ReviewModal,
+    RunModal,
+    TextModal,
+)
 from ntstop.ui.widgets import KeyBar, flow
 
 log = logging.getLogger("ntstop.ui")
@@ -47,9 +55,13 @@ LINKS = (
     ("GitHub", "https://github.com/upmcplanetracker/firewalla-nts-top"),
     ("Statime", "https://trifectatech.org/projects/statime/"),
 )
+HISTORY_POINTS = 60  # offsets kept per source (one per new measurement)
+SPARK_WIDTH = 12
+SPARK = "▁▂▃▄▅▆▇█"
 LINKS_MIN_WIDTH = 70  # below this the links are hidden so they never squeeze the status line
 HELP = """\
 VIEWS            1 Status   2 Check   3 Config   4 Hosts   ? this help   q quit
+STATUS           Trend = the last offsets of each source; (+n) = growth since the last poll
 ALL VIEWS        r refresh now (opens a log; keys are locked until it finishes)
                  p pause / resume polling (the bottom bar stays lit while paused)
                  v run --verify-sources on the Firewalla (read-only; shows dead servers)
@@ -58,7 +70,8 @@ CONFIG (editing must be switched on with CONFIG_EDIT[_WEB])
                  [ or K move up   ] or J move down
                  Any change shows UNSAVED CHANGES in the top bar. Then:
                  s review and save (shows the diff, then a = apply, w = save only)
-                 d show changes   u discard changes and re-read   b restore a backup
+                 d show changes   u discard changes and re-read
+                 b restore a backup (pick from a list; shows what it changes first)
                  W save only without review   S save and apply without review
 
 HOSTS (read-only, only when LAN_HOSTS is set)
@@ -98,6 +111,26 @@ def fmt_ms(value: float | None) -> str:
     return "-" if value is None else f"{value * 1000:.2f} ms"
 
 
+def sparkline(values: Iterable[float], width: int = SPARK_WIDTH) -> str:
+    """The last ``width`` values as block characters, scaled between their min and max."""
+    pts = list(values)[-width:]
+    if not pts:
+        return ""
+    lo, hi = min(pts), max(pts)
+    if hi - lo < 1e-9:
+        return SPARK[len(SPARK) // 2] * len(pts)
+    top = len(SPARK) - 1
+    return "".join(SPARK[round((v - lo) / (hi - lo) * top)] for v in pts)
+
+
+def with_delta(total: int, delta: int | None) -> Text:
+    """``123 (+4)``; the delta is dim, and absent before a second measurement."""
+    t = Text(str(total))
+    if delta:
+        t.append(f" (+{delta})" if delta > 0 else f" ({delta})", style="dim")
+    return t
+
+
 class NtsTopApp(App[None]):
     """The dashboard."""
 
@@ -121,7 +154,8 @@ class NtsTopApp(App[None]):
     .dialog.wide { width: 110; height: 85%; }
     .body { height: 1fr; }
     #log { height: 1fr; }
-    InputModal, ConfirmModal, TextModal, RunModal { align: center middle; }
+    InputModal, ConfirmModal, TextModal, RunModal, PickModal { align: center middle; }
+    #pick { height: auto; max-height: 20; }
     """
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("1", "view('status')", "Status"),
@@ -160,6 +194,12 @@ class NtsTopApp(App[None]):
         self.cfg = cfg
         self.lan = lan if lan is not None else LanClient(cfg)
         self.lan_last: dict[str, tuple[float, str]] = {}
+        self.lan_summary: dict[str, LanSummary | None] = {}
+        # Offset history per source and counter deltas per listener, from new measurements only.
+        self.history: dict[str, deque[float]] = {}
+        self.deltas: dict[str, dict[str, int]] = {}
+        self._prev_counters: dict[str, dict[str, int]] = {}
+        self._hist_fw: float | None = None
         self._busy_lan = False
         self.surface = surface
         self.fw = fw if fw is not None else Firewalla(cfg)
@@ -214,13 +254,16 @@ class NtsTopApp(App[None]):
         self.sub_title = self.cfg.fw_name
         src = self._q("#sources", DataTable)
         src.add_columns(
-            "Source", "Address", "NTS", "Offset", "±", "Delay", "Poll", "Miss", "Cookies"
+            "Source", "Address", "NTS", "Offset", "Trend", "±", "Delay", "Poll", "Miss", "Cookies"
         )
         srv = self._q("#servers", DataTable)
         srv.add_columns("Serving on", "Received", "Accepted", "Denied", "NTS NAK", "Other")
         self._q("#checks", DataTable).add_columns("", "Check", "Detail")
         self._q("#cfg", DataTable).add_columns("List", "Entry", "State")
-        self._q("#lantable", DataTable).add_columns("Name", "Address", "User", "Last pull")
+        self._q("#lantable", DataTable).add_columns(
+            "Name", "Address", "User", "Synced", "Stratum", "Worst offset", "To Firewalla",
+            "Last pull",
+        )  # fmt: skip
         self._draw_lan()
         self._draw_views()
         self.set_interval(1.0, self._tick)
@@ -426,11 +469,28 @@ class NtsTopApp(App[None]):
         self.ntp_error = error
         if result is not None:
             self.ntp = result
+            self._record(result)
         self._draw_status()
         self._draw_checks()
         if result is not None:
             self.prev_nak = sum(s.counters.get("NTS NAK", 0) for s in result.servers)
         self._draw_head()
+
+    def _record(self, n: NtpStatus) -> None:
+        """Add a measurement to the history. Shared-cache answers repeat one measurement, so
+        a point is added only when the Firewalla's timestamp changed."""
+        if n.fw_time is not None and n.fw_time == self._hist_fw:
+            return
+        self._hist_fw = n.fw_time
+        for s in n.sources:
+            if s.offset is not None:
+                self.history.setdefault(s.key, deque(maxlen=HISTORY_POINTS)).append(s.offset)
+        for v in n.servers:
+            prev = self._prev_counters.get(v.address)
+            self.deltas[v.address] = (
+                {k: x - prev[k] for k, x in v.counters.items() if k in prev} if prev else {}
+            )
+            self._prev_counters[v.address] = dict(v.counters)
 
     def _poll_setup(self) -> None:
         result: SetupStatus | None = None
@@ -529,6 +589,7 @@ class NtsTopApp(App[None]):
                 Text(s.address),  # plain Text: a str cell is parsed as markup, eating "[v6]:123"
                 Text("yes") if s.nts else Text("NO", style="yellow"),
                 Text(fmt_off(s.offset), style="bold red" if no_offset else ""),
+                Text(sparkline(self.history.get(s.key, ())), style="cyan"),
                 Text(fmt_ms(s.uncertainty)),
                 Text(fmt_ms(s.delay)),
                 Text(f"{s.poll_s}s" if s.poll_s is not None else "-"),
@@ -543,12 +604,18 @@ class NtsTopApp(App[None]):
             nak = c.get("NTS NAK", 0)
             known = {"Received", "Accepted", "Denied", "NTS NAK"}
             other = sum(x for k, x in c.items() if k not in known)
+            d = self.deltas.get(v.address, {})
+            nak_cell = with_delta(nak, d.get("NTS NAK"))
+            if d.get("NTS NAK", 0) > 0:
+                nak_cell.stylize("bold yellow")
+            elif nak:
+                nak_cell.stylize("yellow")
             srv.add_row(
                 Text(v.address),
-                str(c.get("Received", 0)),
+                with_delta(c.get("Received", 0), d.get("Received")),
                 str(c.get("Accepted", 0)),
                 str(c.get("Denied", 0)),
-                Text(str(nak), style="yellow" if nak else ""),
+                nak_cell,
                 str(other),
             )
 
@@ -645,6 +712,12 @@ class NtsTopApp(App[None]):
                 "This file uses a layout nts-top will not edit (read-only):\n", style="bold"
             )
             note.append("\n".join(self.doc.problems[:6]), style="yellow")
+        elif self.env is not None and not self.env.exists and not self.doc.dirty:
+            note.append(
+                "There is no env file on the Firewalla yet. Add servers (a), then save to "
+                "create it.",
+                style="yellow",
+            )
         elif self.doc.dirty:
             note.append("UNSAVED CHANGES", style="bold yellow")
             note.append("  s review and save   d changes   u discard")
@@ -668,7 +741,10 @@ class NtsTopApp(App[None]):
             else:
                 last = Text("-", style="dim")
             addr = h.host if h.port == 22 else f"{h.host}:{h.port}"
-            table.add_row(Text(h.label), Text(addr), Text(h.user), last, key=h.label)
+            table.add_row(
+                Text(h.label), Text(addr), Text(h.user), *self._lan_cells(h.label), last,
+                key=h.label,
+            )  # fmt: skip
         if table.row_count:
             table.move_cursor(row=min(keep, table.row_count - 1))
         note = Text()
@@ -679,6 +755,25 @@ class NtsTopApp(App[None]):
         else:
             note.append("Enter: pull ntp-ctl status from the highlighted computer (read-only)")
         self._q("#lannote", Static).update(note)
+
+    def _lan_cells(self, label: str) -> list[Text]:
+        """Synced, stratum, worst offset and offset to the Firewalla from the last pull."""
+        if label not in self.lan_summary:
+            return [Text("-", style="dim")] * 4
+        s = self.lan_summary[label]
+        if s is None:
+            return [Text("?", style="yellow"), Text(""), Text("not ntp-ctl output"), Text("")]
+        warn = self.cfg.offset_warn_ms / 1000
+
+        def off(v: float | None) -> Text:
+            return Text(fmt_off(v), style="yellow" if v is not None and abs(v) > warn else "")
+
+        return [
+            Text("yes", style="green") if s.synced else Text("NO", style="bold red"),
+            Text(str(s.stratum) if s.stratum is not None else "-"),
+            off(s.worst_offset),
+            off(s.fw_offset) if s.fw_offset is not None else Text("not a source", style="dim"),
+        ]
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         """Enter on a row of the Hosts table pulls that computer."""
@@ -697,12 +792,17 @@ class NtsTopApp(App[None]):
         modal = RunModal(f"ntp-ctl status on {host.label} ({host.user}@{host.host})")
         self.push_screen(modal)
 
+        out: list[str] = []
+
+        def emit(line: str, err: bool) -> None:
+            if not err:
+                out.append(line)
+            self.call_from_thread(modal.write, line, err=err)
+
         def work() -> None:
             result = "ok"
             try:
-                rc = self.lan.pull(
-                    host, lambda ln, err: self.call_from_thread(modal.write, ln, err=err)
-                )
+                rc = self.lan.pull(host, emit)
                 if rc != 0:
                     result = f"exit {rc}"
                 self.call_from_thread(
@@ -715,13 +815,19 @@ class NtsTopApp(App[None]):
                 result = "error"
                 self.call_from_thread(modal.done, False, _why(exc))
             finally:
-                self.call_from_thread(self._lan_done, host.label, result)
+                text = "\n".join(out)
+                found = summarize(text, self.cfg.fw_host) if text.strip() else None
+                self.call_from_thread(self._lan_done, host.label, result, found, bool(out))
 
         self.run_worker(work, thread=True, group="lan")
 
-    def _lan_done(self, label: str, result: str) -> None:
+    def _lan_done(
+        self, label: str, result: str, found: LanSummary | None = None, had_output: bool = False
+    ) -> None:
         self._busy_lan = False
         self.lan_last[label] = (time.time(), result)
+        if had_output:
+            self.lan_summary[label] = found
         self._draw_lan()
 
     # ------------------------------------------------------------------ verify
@@ -945,38 +1051,59 @@ class NtsTopApp(App[None]):
         self.refresh_bindings()
 
     def action_cfg_backups(self) -> None:
-        """Restore one of the backups the script keeps next to the env file."""
+        """Pick one of the backups the script keeps next to the env file, see what restoring it
+        would change, then restore and apply it."""
         if self.env is None:
             return
-        names = {b.name: b for b in self.backups}
-        if not names:
+        backups = list(self.backups)
+        if not backups:
             self.notify("No backups next to the env file.")
             return
-        listing = "\n".join(
-            f"  {b.name}  {datetime.fromtimestamp(b.mtime, self.cfg.tz):%Y-%m-%d %H:%M}"
-            for b in self.backups
-        )
+        lines = [
+            f"{b.stamp or b.name}   {b.size:>6} B   content from "
+            f"{datetime.fromtimestamp(b.mtime, self.cfg.tz):%Y-%m-%d %H:%M}"
+            for b in backups
+        ]
 
-        def check(text: str) -> str:
-            name = text.strip()
-            if name not in names:
-                raise fields.FieldError("not one of the listed backups")
-            return name
-
-        def done(name: str | None) -> None:
-            if name:
-                self._confirm_restore(names[name])
+        def done(index: int | None) -> None:
+            if index is not None:
+                self._load_backup(backups[index])
 
         self.push_screen(
-            InputModal("Restore backup", f"type a name:\n{listing}", self.backups[0].name, check),
+            PickModal(
+                "Restore a backup",
+                "Newest first. The time is when the backup was made (Firewalla clock).",
+                lines,
+            ),
             done,
         )
 
-    def _confirm_restore(self, backup: Backup) -> None:
+    def _load_backup(self, backup: Backup) -> None:
+        def work() -> None:
+            try:
+                text = self.fw.read_backup(backup)
+            except Exception as exc:
+                self.call_from_thread(
+                    self.push_screen, TextModal("Cannot read the backup", Text(_why(exc)))
+                )
+                return
+            self.call_from_thread(self._confirm_restore, backup, text)
+
+        self.run_worker(work, thread=True, group="backup")
+
+    def _confirm_restore(self, backup: Backup, text: str | None = None) -> None:
         body = Text(
             f"Replace the live env file with {backup.name} and apply it.\n"
-            "The current file is backed up first."
+            "The current file is backed up first.\n\n"
         )
+        if text is not None and self.env is not None:
+            diff = EnvDoc(self.env.text)
+            diff._set(text)
+            if diff.dirty:
+                body.append("What changes (live file -> backup):\n", style="bold")
+                body.append_text(self._diff_text(diff))
+            else:
+                body.append("The backup is identical to the live file.\n", style="dim")
         if self.doc is not None and self.doc.dirty:
             body.append("\n\nYour unsaved changes below will be discarded:\n", style="bold yellow")
             body.append_text(self._diff_text(self.doc))

@@ -12,7 +12,7 @@ import ipaddress
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -30,6 +30,13 @@ TRUE_WORDS = frozenset({"1", "true", "yes", "y", "on", "enable", "enabled"})
 FALSE_WORDS = frozenset({"0", "false", "no", "n", "off", "disable", "disabled"})
 _BOOL_HINT = "must be on or off (also true/false, yes/no, 1/0, enable/disable)"
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+# Variables with these prefixes are this program's; one it does not read is probably a typo.
+OWN_PREFIXES = (
+    "FW_", "NTS_", "NTP_", "POLL_", "SETUP_", "OFFSET_", "CONFIG_", "APPLY_", "ENV_",
+    "WEB_", "LAN_", "SSH_", "LOCK_", "LOG_", "HEALTH_",
+)  # fmt: skip
+# Set by the image or the launcher, not by the user.
+INTERNAL_VARS = frozenset({"NTSTOP_BUILD_REF", "NTSTOP_BUILD_SHA", "NTSTOP_WEB"})
 
 
 _LAN_ENTRY = re.compile(
@@ -92,6 +99,9 @@ class Config:
     lan_known_hosts: Path = Path("/run/secrets/lan_known_hosts")
     lan_ntp_ctl: str = "ntp-ctl"
     # Misc
+    lock_wait: int = 60  # seconds the NTS script may wait for its lock on a save
+    web_status_json: bool = True
+    unknown_vars: tuple[str, ...] = ()  # names with our prefixes that nothing reads (typos)
     log_level: str = "INFO"
     run_dir: Path = field(default=Path("/tmp/ntstop"))  # noqa: S108 - tmpfs in container
     # (name, shown value, "set" | "default" | "file") per variable read; startup summary only
@@ -115,6 +125,11 @@ class _Env:
         self.errors: list[str] = []
         self.seen: dict[str, tuple[str, str]] = {}
         self._from_file: set[str] = set()
+
+    @property
+    def env(self) -> Mapping[str, str]:
+        """The environment being read."""
+        return self._env
 
     def note(self, name: str, value: object, was_set: bool) -> None:
         """Record the effective value of ``name`` for the startup summary (secrets masked)."""
@@ -213,6 +228,12 @@ class _Env:
         return path
 
 
+def unknown_vars(env: Mapping[str, str], read: set[str]) -> tuple[str, ...]:
+    """Names that look like this program's settings but are not read (``CONFIG_EDITS=on``)."""
+    known = read | {f"{n}_FILE" for n in read} | INTERNAL_VARS
+    return tuple(sorted(n for n in env if n.startswith(OWN_PREFIXES) and n not in known))
+
+
 def _parse_lan_hosts(env: _Env) -> tuple[LanHost, ...]:
     """Parse ``LAN_HOSTS``: ``label=user@host[:port]`` entries separated by commas."""
     raw = env.str_("LAN_HOSTS", "")
@@ -289,6 +310,8 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
     bind, hosts, port = _parse_bind(e)
     public = e.str_("WEB_PUBLIC_URL", "", re.compile(r"(https?://[A-Za-z0-9.\-\[\]:]+)?"))
     level = e.str_("LOG_LEVEL", "INFO", choices=LOG_LEVELS)
+    lock_wait = e.int_("LOCK_WAIT", 60, 0, 900)
+    status_json = e.bool_("WEB_STATUS_JSON", True)
     cfg = Config(
         tz=tz,
         tz_name=tz_name,
@@ -319,8 +342,11 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         lan_known_hosts=lan_known,
         lan_ntp_ctl=lan_ntp_ctl,
         log_level=level,
+        lock_wait=lock_wait,
+        web_status_json=status_json,
         settings=tuple((k, v[0], v[1]) for k, v in sorted(e.seen.items())),
     )
+    cfg = replace(cfg, unknown_vars=unknown_vars(e.env, set(e.seen)))
     if e.errors:
         raise ConfigError("; ".join(e.errors))
     return cfg

@@ -23,5 +23,9 @@ browser / terminal --> nts-top (one process per page) --SSH--> Firewalla
   runs detached there (`setsid`, output to a file in `/tmp`). Closing the page, a container
   restart or `APPLY_TIMEOUT` only stops the watching; the script finishes. Afterwards nts-top
   re-reads the file: saved, not saved (edits kept), or changed by someone else (edits kept).
+- **History**: the Status view keeps the last 60 offsets per source in memory (a Trend column)
+  and shows how much each listener counter grew since the previous measurement.
+- **`/status.json`** and `healthcheck --strict`: one summary of the same measurements for
+  dashboards and monitors (docs/CONFIG.md).
 - **Backend seam**: `ntstop/backends/` holds the per-daemon parser. ntpd-rs 1.x today; a Statime 2.0
   backend can declare live reload and skip the restart.

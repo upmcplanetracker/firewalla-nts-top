@@ -1,4 +1,4 @@
-"""Small modal dialogs: text input, confirmation, scrollable text and a streaming run log."""
+"""Small modal dialogs: text input, a pick list, confirmation, scrollable text and a run log."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Input, RichLog, Static
+from textual.widgets import Input, OptionList, RichLog, Static
+from textual.widgets.option_list import Option
 
 from ntstop.fields import FieldError
 
@@ -160,3 +161,29 @@ class RunModal(ModalScreen[None]):
     def action_close(self) -> None:
         if self.finished:
             self.dismiss(None)
+
+
+class PickModal(ModalScreen[int | None]):
+    """Pick one line from a list (arrow keys + Enter); returns its index, ``None`` on Esc."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, title: str, hint: str, options: list[str]) -> None:
+        super().__init__()
+        self._title, self._hint, self._options = title, hint, options
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Static(Text(self._title, style="bold"))
+            yield Static(Text(self._hint, style="dim"))
+            yield OptionList(*(Option(Text(o)) for o in self._options), id="pick")
+            yield Static(Text("Enter: choose   Esc: cancel", style="dim"))
+
+    def on_mount(self) -> None:
+        self.query_one(OptionList).focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(event.option_index)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)

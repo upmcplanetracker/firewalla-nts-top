@@ -40,6 +40,7 @@ Volume=%h/.config/firewalla-nts-top/known_hosts:/run/secrets/fw_known_hosts:ro
 #Volume=%h/.config/firewalla-nts-top/lan_ssh_key:/run/secrets/lan_ssh_key:ro
 #Volume=%h/.config/firewalla-nts-top/lan_known_hosts:/run/secrets/lan_known_hosts:ro
 
+# `ntstop healthcheck --strict` also fails when the Firewalla is not synchronized.
 HealthCmd=ntstop healthcheck
 HealthInterval=60s
 HealthStartPeriod=30s

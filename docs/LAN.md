@@ -23,6 +23,10 @@ open afterwards. The "Last pull" column shows how the last pull in this session 
 Only the public key leaves the container's host; no private keys are copied between computers
 and no passwords are used (`BatchMode`, key-only, strict host-key checking).
 
+After a pull the row shows what the output says: synchronized or not, stratum, the source
+furthest off, and the offset to the Firewalla when it is one of that computer's sources
+("not a source" otherwise). Offsets above `OFFSET_WARN_MS` are yellow.
+
 If a pull fails the box shows why (`auth`, `hostkey`, `network`, `timeout`) and the row turns red.
 `ntp-ctl: command not found` means a non-interactive ssh shell lacks its directory in `PATH`:
 set `LAN_NTP_CTL=/usr/bin/ntp-ctl` (the real path there).

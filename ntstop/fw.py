@@ -101,6 +101,7 @@ exit "$rc"
 """
 EXIT_STAGE_FAILED = 97
 EXIT_STAGE_MISMATCH = 98
+EXIT_MISSING = 3
 
 Emit = Callable[[str, bool], None]
 
@@ -198,6 +199,7 @@ class Firewalla:
         self.cfg = cfg
         self.remote = remote if remote is not None else Remote(cfg)
         self.backend: Backend = NtpdRs()
+        self.features: frozenset[str] = frozenset()  # script extras, from --status
 
     # ------------------------------------------------------------------ helpers
 
@@ -349,22 +351,41 @@ class Firewalla:
         if be is None:
             raise FwError(f"unsupported time daemon: {st.daemon_kind}", "backend")
         self.backend = be
+        self.features = frozenset(st.features)
         return st
 
     # ------------------------------------------------------------------ env file
 
-    def read_env(self) -> EnvFile:
-        """The live env file, as bytes decoded without loss."""
-        path = self.cfg.nts_env_file
+    def _read_text(self, path: str) -> str | None:
+        """A file on the Firewalla, decoded without loss; ``None`` when it does not exist."""
         # One byte over the cap is enough to refuse; never pull an unbounded file into memory.
-        cmd = f"head -c {MAX_ENV + 1} -- {shlex.quote(path)}"
-        rc, out, err = self._run(cmd, timeout=30, exact=True)
+        script = f'[ -e "$1" ] || exit {EXIT_MISSING}; head -c {MAX_ENV + 1} -- "$1"'
+        rc, out, err = self._run(shlex.join(["sh", "-c", script, "sh", path]), exact=True)
+        if rc == EXIT_MISSING:
+            return None
         if rc != 0:
             raise FwError(f"cannot read {path}: {self._explain(rc, out, err)}")
-        text = out
-        if len(envfile.encode(text)) > MAX_ENV:
-            raise FwError("the env file is unexpectedly large")
+        if len(envfile.encode(out)) > MAX_ENV:
+            raise FwError(f"{os.path.basename(path)} is unexpectedly large")
+        return out
+
+    def read_env(self) -> EnvFile:
+        """The live env file. A missing file reads as empty with hash ``none``: the first save
+        creates it (the script's ``--expect-sha none``)."""
+        path = self.cfg.nts_env_file
+        text = self._read_text(path)
+        if text is None:
+            return EnvFile(text="", sha256="none", path=path, exists=False)
         return EnvFile(text=text, sha256=envfile.sha256(text), path=path)
+
+    def read_backup(self, backup: Backup) -> str:
+        """The content of a backup (for the diff before a restore)."""
+        if not BACKUP_RE.fullmatch(backup.name):
+            raise FwError("not a backup file")
+        text = self._read_text(backup.path)
+        if text is None:
+            raise FwError(f"{backup.name} is gone")
+        return text
 
     def backups(self) -> list[Backup]:
         """Backups next to the env file, newest first."""
@@ -388,7 +409,9 @@ class Firewalla:
                 )
             except ValueError:
                 continue
-        found.sort(key=lambda b: b.mtime, reverse=True)
+        # By the stamp in the name: when the backup was made. The mtime is the content's age
+        # (`cp -p`), so it does not order backups.
+        found.sort(key=lambda b: b.order, reverse=True)
         return found[: self.cfg.env_backups_shown]
 
     # ------------------------------------------------------------------ changing calls
@@ -478,6 +501,8 @@ class Firewalla:
         args = ["--install-env", src, "--expect-sha", expect_sha]
         if apply:
             args.append("--apply")
+        if "lock-wait" in self.features:  # an older script would refuse the option
+            args += ["--lock-wait", str(self.cfg.lock_wait)]
         cmd = shlex.join(
             [
                 "bash",

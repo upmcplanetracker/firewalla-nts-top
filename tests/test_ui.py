@@ -328,7 +328,7 @@ async def test_bad_source_marks_the_cause_in_red(fake_fw: FakeFw) -> None:
         object.__setattr__(src, "cookies", (0, 8))
         app._draw_status()
         t = app.query_one("#sources", DataTable)
-        miss, cookies = t.get_cell_at(Coordinate(0, 7)), t.get_cell_at(Coordinate(0, 8))
+        miss, cookies = t.get_cell_at(Coordinate(0, 8)), t.get_cell_at(Coordinate(0, 9))
         assert "red" in str(miss.style)
         assert "red" in str(cookies.style)
         assert "red" in str(t.get_cell_at(Coordinate(0, 0)).style)
@@ -350,7 +350,8 @@ async def test_palette_has_no_screenshot_quit_or_keys(fake_fw: FakeFw) -> None:
 
 async def test_top_right_links(fake_fw: FakeFw) -> None:
     app = app_for(fake_fw)
-    async with app.run_test(size=(140, 45)):
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()  # let the first layout finish before measuring it
         links = app.query_one("#links", Static)
         assert links.display
         plain = text_of(app, "#links")

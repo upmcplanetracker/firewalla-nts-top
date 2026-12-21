@@ -31,6 +31,7 @@ while [ $# -gt 0 ]; do
     --env) env="$2"; shift ;;
     --expect-sha) sha="$2"; shift ;;
     --apply) apply=1 ;;
+    --lock-wait) shift ;;
     --json) ;;
     *) echo "[x] ERROR: Unknown option: $1" >&2; exit 1 ;;
   esac

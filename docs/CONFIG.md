@@ -27,8 +27,45 @@ its value. `ntstop check-config` prints the effective settings.
 | `CONFIG_EDIT_WEB` | `off` | Also allow editing in the browser (needs `CONFIG_EDIT=on`) |
 | `APPLY_TIMEOUT` | `1200` | Seconds nts-top watches a save/apply/verify run. A save keeps running on the Firewalla after that (or after the page closes); the script itself may wait up to 15 min for its lock |
 | `ENV_BACKUPS_SHOWN` | `10` | Backups listed for restore |
+| `LOCK_WAIT` | `60` | Seconds the NTS script may wait for another run of itself on a save, 0-900 (needs a script with `--lock-wait`; older ones wait their own 15 min) |
+| `WEB_STATUS_JSON` | `on` | Serve `/status.json` next to the web UI (below) |
 | `WEB_ENABLED` | `false` (`true` in the image) | Serve the UI over HTTP (`ntstop web`) |
 | `WEB_BIND` | `localhost:8084` (`*:8084` in the image) | `host:port`; `*` = IPv4 and IPv6 |
 | `WEB_PUBLIC_URL` | derived | Set when behind a proxy that changes the address |
 | `TZ` | `UTC` | Display time zone |
 | `LOG_LEVEL` | `INFO` | |
+
+Variables that start like these settings (`FW_`, `CONFIG_`, `WEB_`, ...) but are not one of them
+are listed as `WARNING` lines at startup and by `ntstop check-config`, so a typo such as
+`CONFIG_EDITS=on` does not go unnoticed.
+
+## Health and `/status.json`
+
+- `ntstop healthcheck`: healthy when the Firewalla answers `ntp-ctl status` (the default
+  `HealthCmd`). `ntstop healthcheck --strict` is also unhealthy when the Firewalla is not
+  synchronized or fewer than 3 sources answer; use it as the `HealthCmd` if you want that.
+- `GET /status.json` (same port and the same "no login" rule as the page): `ok`, `state`,
+  `synchronized`, `stratum`, `sources`, `reachable`, `worst_offset_ms`, `skew_s`, `rtt_ms`,
+  `clients_served`, Check counts and the WARN/FAIL rows. Always `200`; with `?strict=1` it
+  answers `503` when `ok` is false (for uptime monitors). It uses the shared `ntp-ctl` answer
+  and runs the script's `--status` at most every `SETUP_POLL_MINUTES`.
+
+gethomepage `services.yaml` example:
+
+```yaml
+- NTS time:
+    href: http://192.168.1.39:8084
+    widget:
+      type: customapi
+      url: http://192.168.1.39:8084/status.json
+      mappings:
+        - field: state
+          label: State
+        - field: stratum
+          label: Stratum
+        - field: worst_offset_ms
+          label: Worst offset
+          suffix: ms
+        - field: reachable
+          label: Sources up
+```
