@@ -327,3 +327,17 @@ async def test_bad_source_marks_the_cause_in_red(fake_fw: FakeFw) -> None:
         assert "red" in str(miss.style)
         assert "red" in str(cookies.style)
         assert "red" in str(t.get_cell_at(Coordinate(0, 0)).style)
+
+
+async def test_palette_has_no_screenshot_quit_or_keys(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 45)) as pilot:
+        titles = {c.title for c in app.get_system_commands(app.screen)}
+        assert titles.isdisjoint({"Screenshot", "Quit", "Keys"})
+        assert "Theme" in titles
+        assert "Keys" in text_of(app, "#keys")
+        await pilot.press("f1")
+        assert app.screen.query("HelpPanel")
+        await pilot.press("f1")
+        await pilot.pause()
+        assert not app.screen.query("HelpPanel")

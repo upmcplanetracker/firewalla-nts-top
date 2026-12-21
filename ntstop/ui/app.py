@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any, ClassVar
 
 from rich.text import Text
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical
 from textual.css.query import NoMatches
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import ContentSwitcher, DataTable, Static
 
 from ntstop import __version__, checks, fields
@@ -125,6 +126,7 @@ class NtsTopApp(App[None]):
         Binding("W", "cfg_save(False)", "Save"),
         Binding("S", "cfg_save(True)", "Save+apply"),
         Binding("question_mark", "help", "Help"),
+        Binding("f1", "keys", "Keys", key_display="F1"),
         Binding("q", "quit", "Quit"),
     ]
 
@@ -204,6 +206,20 @@ class NtsTopApp(App[None]):
         if default_namespace is self and isinstance(action, str):
             self.query_one(KeyBar).flash()
         return await super().run_action(action, default_namespace, *args)
+
+    def get_system_commands(self, screen: Screen) -> Iterable[SystemCommand]:
+        """Command palette: drop Screenshot, Quit and Keys (Keys is on the bottom bar, F1)."""
+        dropped = {"Screenshot", "Quit", "Keys"}
+        for cmd in super().get_system_commands(screen):
+            if cmd.title not in dropped:
+                yield cmd
+
+    def action_keys(self) -> None:
+        """Show or hide Textual's key panel for the focused widget."""
+        if self.screen.query("HelpPanel"):
+            self.action_hide_help_panel()
+        else:
+            self.action_show_help_panel()
 
     def on_resize(self) -> None:
         """Re-flow the top bar to the new width (the key bar does its own)."""
