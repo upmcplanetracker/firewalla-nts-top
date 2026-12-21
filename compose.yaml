@@ -22,6 +22,9 @@ services:
     volumes:
       - ./secrets/fw_ssh_key:/run/secrets/fw_ssh_key:ro
       - ./secrets/known_hosts:/run/secrets/fw_known_hosts:ro
+      # Hosts view (docs/LAN.md): a dedicated key and pinned host keys, never your ~/.ssh
+      # - ./secrets/lan_ssh_key:/run/secrets/lan_ssh_key:ro
+      # - ./secrets/lan_known_hosts:/run/secrets/lan_known_hosts:ro
     # The web page has no login. Publish it on loopback and put an authenticating proxy in
     # front of it, or keep it on a trusted LAN. Editing in the browser stays off unless you set
     # CONFIG_EDIT=on and CONFIG_EDIT_WEB=on.

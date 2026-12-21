@@ -34,6 +34,11 @@ Environment=FW_KNOWN_HOSTS=/run/secrets/fw_known_hosts
 
 Volume=%h/.config/firewalla-nts-top/fw_ssh_key:/run/secrets/fw_ssh_key:ro
 Volume=%h/.config/firewalla-nts-top/known_hosts:/run/secrets/fw_known_hosts:ro
+# Hosts view (docs/LAN.md): a dedicated key and pinned host keys, never your ~/.ssh
+#Environment=LAN_SSH_KEY=/run/secrets/lan_ssh_key
+#Environment=LAN_KNOWN_HOSTS=/run/secrets/lan_known_hosts
+#Volume=%h/.config/firewalla-nts-top/lan_ssh_key:/run/secrets/lan_ssh_key:ro
+#Volume=%h/.config/firewalla-nts-top/lan_known_hosts:/run/secrets/lan_known_hosts:ro
 
 HealthCmd=ntstop healthcheck
 HealthInterval=60s

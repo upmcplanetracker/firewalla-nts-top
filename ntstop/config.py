@@ -32,8 +32,25 @@ _BOOL_HINT = "must be on or off (also true/false, yes/no, 1/0, enable/disable)"
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 
 
+_LAN_ENTRY = re.compile(
+    r"(?P<label>[A-Za-z0-9._-]{1,32})=(?P<user>[a-z_][a-z0-9_-]*)"
+    r"@(?P<host>\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::(?P<port>\d{1,5}))?"
+)
+_SAFE_CMD = re.compile(r"[A-Za-z0-9._/-]+")
+
+
 class ConfigError(Exception):
     """The environment does not describe a valid configuration."""
+
+
+@dataclass(frozen=True)
+class LanHost:
+    """One other computer whose ``ntp-ctl status`` can be pulled (read-only)."""
+
+    label: str
+    user: str
+    host: str
+    port: int = 22
 
 
 @dataclass(frozen=True)
@@ -69,6 +86,11 @@ class Config:
     web_hosts: tuple[str, ...]
     web_port: int
     web_public_url: str
+    # Other LAN computers (read-only ntp-ctl status pulls, the Hosts view)
+    lan_hosts: tuple[LanHost, ...] = ()
+    lan_ssh_key: Path = Path("/run/secrets/lan_ssh_key")
+    lan_known_hosts: Path = Path("/run/secrets/lan_known_hosts")
+    lan_ntp_ctl: str = "ntp-ctl"
     # Misc
     log_level: str = "INFO"
     run_dir: Path = field(default=Path("/tmp/ntstop"))  # noqa: S108 - tmpfs in container
@@ -191,6 +213,25 @@ class _Env:
         return path
 
 
+def _parse_lan_hosts(env: _Env) -> tuple[LanHost, ...]:
+    """Parse ``LAN_HOSTS``: ``label=user@host[:port]`` entries separated by commas."""
+    raw = env.str_("LAN_HOSTS", "")
+    hosts: list[LanHost] = []
+    for item in (x.strip() for x in raw.split(",")):
+        if not item:
+            continue
+        m = _LAN_ENTRY.fullmatch(item)
+        port = int(m.group("port")) if m and m.group("port") else 22
+        if m is None or not 1 <= port <= 65535:
+            env.errors.append("LAN_HOSTS: each entry must be label=user@host[:port]")
+            return ()
+        hosts.append(LanHost(m.group("label"), m.group("user"), m.group("host").strip("[]"), port))
+    labels = [h.label for h in hosts]
+    if len(set(labels)) != len(labels):
+        env.errors.append("LAN_HOSTS: labels must be unique")
+    return tuple(hosts)
+
+
 def _parse_bind(env: _Env) -> tuple[str, tuple[str, ...], int]:
     """Parse ``WEB_BIND`` (``host:port``) into ``(raw, hosts, port)``.
 
@@ -236,6 +277,14 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
     nts_script = e.str_("NTS_SCRIPT", DEFAULT_SCRIPT, _SAFE_REMOTE_PATH)
     nts_env_file = e.str_("NTS_ENV_FILE", DEFAULT_ENV_FILE, _SAFE_REMOTE_PATH)
     ntp_ctl_config = e.str_("NTP_CTL_CONFIG", DEFAULT_NTP_CTL_CONFIG, _SAFE_REMOTE_PATH)
+    lan_hosts = _parse_lan_hosts(e)
+    if lan_hosts and require_ssh:
+        lan_key = e.readable_file("LAN_SSH_KEY", "/run/secrets/lan_ssh_key")
+        lan_known = e.readable_file("LAN_KNOWN_HOSTS", "/run/secrets/lan_known_hosts")
+    else:
+        lan_key = Path(e.str_("LAN_SSH_KEY", "/run/secrets/lan_ssh_key"))
+        lan_known = Path(e.str_("LAN_KNOWN_HOSTS", "/run/secrets/lan_known_hosts"))
+    lan_ntp_ctl = e.str_("LAN_NTP_CTL", "ntp-ctl", _SAFE_CMD)
     web_enabled = e.bool_("WEB_ENABLED", False)
     bind, hosts, port = _parse_bind(e)
     public = e.str_("WEB_PUBLIC_URL", "", re.compile(r"(https?://[A-Za-z0-9.\-\[\]:]+)?"))
@@ -265,6 +314,10 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         web_hosts=hosts,
         web_port=port,
         web_public_url=public,
+        lan_hosts=lan_hosts,
+        lan_ssh_key=lan_key,
+        lan_known_hosts=lan_known,
+        lan_ntp_ctl=lan_ntp_ctl,
         log_level=level,
         settings=tuple((k, v[0], v[1]) for k, v in sorted(e.seen.items())),
     )

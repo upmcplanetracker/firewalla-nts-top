@@ -207,3 +207,12 @@ his blocktop Quadlet.
 - Statime 2.0 config format and live-reload mechanism are unknown until it ships; section 8 is the
   only place that must change.
 - Deferred: alerts (ntfy) on loss of sync, history database, Prometheus, basic-auth, multi-Firewalla.
+
+## 14. Hosts view (read-only pulls from other LAN computers)
+
+Decided Dec 20 2026: manual, one host at a time, no polling, no editing.
+- `LAN_HOSTS=label=user@host[:port],...`; dedicated `LAN_SSH_KEY` + pinned `LAN_KNOWN_HOSTS`
+  (only mounted when used; never `~/.ssh`).
+- View 4: table of hosts; Enter/`l` runs `<LAN_NTP_CTL> status` over ssh in a streaming dialog.
+  Own ssh argv (`lan_prefix`): key only, strict host key, no ControlMaster, no forwarding.
+- Target side: `authorized_keys` line `restrict,command="ntp-ctl status" ...` (docs/LAN.md).

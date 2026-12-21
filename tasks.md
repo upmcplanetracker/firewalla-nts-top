@@ -45,3 +45,10 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [ ] Deploy firewalla-nts-top Quadlet on pihole1, read-only Status first
 - [ ] One Config save with `CONFIG_EDIT=on`: add and remove a harmless server, restore from backup
 - [ ] Tag `v0.1.0` only after the above
+
+## D. Hosts view
+- [x] config: `LAN_HOSTS`, `LAN_SSH_KEY`, `LAN_KNOWN_HOSTS`, `LAN_NTP_CTL` (+ tests)
+- [x] remote: shared `_ssh_argv`, `lan_prefix` (no multiplexing); `lan.py` client
+- [x] ui: view 4, Enter/`l` pull in a streaming dialog, last-pull column
+- [x] docs: README line, CONFIG.md, LAN.md, .env.example, Quadlet, compose
+- [ ] Eric: create the key, add the restricted `authorized_keys` line on each host, pin host keys

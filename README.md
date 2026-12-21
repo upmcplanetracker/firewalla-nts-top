@@ -28,10 +28,14 @@ systemctl --user daemon-reload && systemctl --user start firewalla-nts-top
 podman exec -it firewalla-nts-top ntstop      # terminal UI; or open http://127.0.0.1:8084
 ```
 
+Optional 4 Hosts view: select another computer on your LAN and press Enter to see its
+`ntp-ctl status` (read-only, one manual pull, its own restricted key): [docs/LAN.md](docs/LAN.md).
+
 Needs the NTS script from the PR that adds `--status --json` (see
 [docs/FIREWALLA.md](docs/FIREWALLA.md)). Editing is off until you set `CONFIG_EDIT=on`.
 
 Everything else: [configuration](docs/CONFIG.md) · [Firewalla setup](docs/FIREWALLA.md) ·
-[how it works](docs/ARCHITECTURE.md) · [security](SECURITY.md)
+[other LAN hosts](docs/LAN.md) · [how it works](docs/ARCHITECTURE.md) ·
+[security](SECURITY.md)
 
 MIT licensed.

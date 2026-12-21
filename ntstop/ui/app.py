@@ -21,13 +21,15 @@ from ntstop import __version__, checks, fields
 from ntstop.config import Config
 from ntstop.envfile import ARRAYS, SCALARS, EnvDoc, EnvEditError
 from ntstop.fw import Firewalla, FwError
+from ntstop.lan import LanClient
 from ntstop.model import Backup, EnvFile, NtpStatus, SetupStatus
+from ntstop.remote import RemoteError
 from ntstop.ui.modals import ConfirmModal, InputModal, ReviewModal, RunModal, TextModal
 from ntstop.ui.widgets import KeyBar, flow
 
 log = logging.getLogger("ntstop.ui")
 
-VIEWS = {"status": "1 Status", "check": "2 Check", "config": "3 Config"}
+VIEWS = {"status": "1 Status", "check": "2 Check", "config": "3 Config", "lan": "4 Hosts"}
 LEVEL_STYLE = {"pass": "bold green", "warn": "bold yellow", "fail": "bold red", "info": "dim"}
 LEVEL_MARK = {"pass": "PASS", "warn": "WARN", "fail": "FAIL", "info": "info"}
 ARRAY_TITLE = {
@@ -40,13 +42,14 @@ ARRAY_HINT = {
     "NTPD_RS_NTS_POOLS": "address[:count[:srv|nosrv]]   e.g. srv.sectime.org.",
     "NTPD_RS_INTERCEPT_EXEMPT": "MAC, IP or IP/prefix whose NTP is not redirected",
 }
+FOCUS_TABLE = {"status": "#sources", "check": "#checks", "config": "#cfg", "lan": "#lantable"}
 LINKS = (
     ("GitHub", "https://github.com/upmcplanetracker/firewalla-nts-top"),
     ("Statime", "https://trifectatech.org/projects/statime/"),
 )
 LINKS_MIN_WIDTH = 70  # below this the links are hidden so they never squeeze the status line
 HELP = """\
-VIEWS            1 Status   2 Check   3 Config   ? this help   q quit
+VIEWS            1 Status   2 Check   3 Config   4 Hosts   ? this help   q quit
 ALL VIEWS        r refresh now (opens a log; keys are locked until it finishes)
                  p pause / resume polling (the bottom bar stays lit while paused)
                  v run --verify-sources on the Firewalla (read-only; shows dead servers)
@@ -58,9 +61,14 @@ CONFIG (editing must be switched on with CONFIG_EDIT[_WEB])
                  d show changes   u discard changes and re-read   b restore a backup
                  W save only without review   S save and apply without review
 
+HOSTS (read-only, only when LAN_HOSTS is set)
+                 Enter / l  ssh to the highlighted computer, run ntp-ctl status, show the output
+                 One manual pull per key press; nothing polls these computers.
+
 WHAT RUNS WHERE (all over SSH as the Firewalla user, nothing is installed there)
   every POLL_SECONDS     ntp-ctl status           (read-only)
   every SETUP_POLL_MINUTES  the NTS script's --status --json (read-only, no lock)
+  Hosts + Enter          ntp-ctl status on that one computer (its own key, no sudo, no edits)
   Save                   the script's --install-env with the hash of the file you edited:
                          refused if the file changed meanwhile; a backup is kept first.
 
@@ -119,6 +127,8 @@ class NtsTopApp(App[None]):
         Binding("1", "view('status')", "Status"),
         Binding("2", "view('check')", "Check"),
         Binding("3", "view('config')", "Config"),
+        Binding("4", "view('lan')", "Hosts"),
+        Binding("l,enter", "lan_pull", "Pull", key_display="Enter"),
         Binding("r", "refresh", "Refresh"),
         Binding("p", "pause", "Pause"),
         Binding("v", "verify", "Verify servers"),
@@ -139,9 +149,18 @@ class NtsTopApp(App[None]):
         Binding("q", "quit", "Quit"),
     ]
 
-    def __init__(self, cfg: Config, surface: str = "tui", fw: Firewalla | None = None) -> None:
+    def __init__(
+        self,
+        cfg: Config,
+        surface: str = "tui",
+        fw: Firewalla | None = None,
+        lan: LanClient | None = None,
+    ) -> None:
         super().__init__()
         self.cfg = cfg
+        self.lan = lan if lan is not None else LanClient(cfg)
+        self.lan_last: dict[str, tuple[float, str]] = {}
+        self._busy_lan = False
         self.surface = surface
         self.fw = fw if fw is not None else Firewalla(cfg)
         self.view = "status"
@@ -186,26 +205,40 @@ class NtsTopApp(App[None]):
             with Vertical(id="config", classes="pane"):
                 yield DataTable(id="cfg", cursor_type="row", zebra_stripes=True)
                 yield Static(id="cfgnote")
+            with Vertical(id="lan", classes="pane"):
+                yield DataTable(id="lantable", cursor_type="row", zebra_stripes=True)
+                yield Static(id="lannote")
         yield KeyBar(id="keys")
 
     def on_mount(self) -> None:
         self.sub_title = self.cfg.fw_name
-        src = self.query_one("#sources", DataTable)
+        src = self._q("#sources", DataTable)
         src.add_columns(
             "Source", "Address", "NTS", "Offset", "±", "Delay", "Poll", "Miss", "Cookies"
         )
-        srv = self.query_one("#servers", DataTable)
+        srv = self._q("#servers", DataTable)
         srv.add_columns("Serving on", "Received", "Accepted", "Denied", "NTS NAK", "Other")
-        self.query_one("#checks", DataTable).add_columns("", "Check", "Detail")
-        self.query_one("#cfg", DataTable).add_columns("List", "Entry", "State")
+        self._q("#checks", DataTable).add_columns("", "Check", "Detail")
+        self._q("#cfg", DataTable).add_columns("List", "Entry", "State")
+        self._q("#lantable", DataTable).add_columns("Name", "Address", "User", "Last pull")
+        self._draw_lan()
         self._draw_views()
         self.set_interval(1.0, self._tick)
         self._tick()
+
+    def _q(self, selector: Any, expect: Any = None) -> Any:
+        """Query the main screen even while a dialog is on top (workers redraw underneath it)."""
+        stack = self.screen_stack
+        if not stack:
+            raise NoMatches(str(selector))
+        return stack[0].query_one(selector, expect) if expect else stack[0].query_one(selector)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         """Lock the app keys while a dialog is open; show config keys only where they apply."""
         if isinstance(self.screen, ModalScreen):
             return False  # a running refresh/save/verify must not be re-triggered underneath
+        if action == "lan_pull":
+            return self.view == "lan" and bool(self.cfg.lan_hosts)
         if action == "cfg_review":
             return self.can_edit and self.doc is not None and self.doc.editable and self.doc.dirty
         if action.startswith("cfg_"):
@@ -215,7 +248,7 @@ class NtsTopApp(App[None]):
     async def run_action(self, action: Any, default_namespace: Any = None, *args: Any) -> bool:
         """Flash the bottom bar whenever one of the app's own keys fires."""
         if default_namespace is self and isinstance(action, str):
-            self.query_one(KeyBar).flash()
+            self._q(KeyBar).flash()
         return await super().run_action(action, default_namespace, *args)
 
     def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
@@ -253,7 +286,7 @@ class NtsTopApp(App[None]):
     def on_resize(self) -> None:
         """Re-flow the top bar to the new width (the key bar does its own)."""
         try:
-            self.query_one("#links", Static).display = self.size.width >= LINKS_MIN_WIDTH
+            self._q("#links", Static).display = self.size.width >= LINKS_MIN_WIDTH
         except NoMatches:
             return
         self._draw_head()
@@ -284,14 +317,18 @@ class NtsTopApp(App[None]):
         for key, label in VIEWS.items():
             t.append(f" {label} ", style="reverse bold" if key == self.view else "")
             t.append(" ")
-        self.query_one("#views", Static).update(t)
+        self._q("#views", Static).update(t)
 
     def action_view(self, view: str) -> None:
         """Switch the visible pane."""
         self.view = view
-        self.query_one(ContentSwitcher).current = view
+        self._q(ContentSwitcher).current = view
         self._draw_views()
         self.refresh_bindings()
+        # focus the visible table: focus would otherwise stay on a hidden one and eat Enter
+        self._q(
+            {"status": "#sources", "check": "#checks", "config": "#cfg", "lan": "#lantable"}[view]
+        ).focus()
         if view == "config":
             self._draw_config()
             if self.can_edit and self.doc is None and not self.env_error:
@@ -306,7 +343,7 @@ class NtsTopApp(App[None]):
         self.paused = not self.paused
         if not self.paused:
             self._next_ntp = 0.0
-        self.query_one(KeyBar).set_lit(self.paused)
+        self._q(KeyBar).set_lit(self.paused)
         self._draw_head()
 
     def action_refresh(self) -> None:
@@ -423,7 +460,7 @@ class NtsTopApp(App[None]):
 
     def _draw_head(self) -> None:
         try:
-            head = self.query_one("#head", Static)
+            head = self._q("#head", Static)
         except NoMatches:
             return  # starting up or shutting down
         width = head.size.width or 80
@@ -459,9 +496,9 @@ class NtsTopApp(App[None]):
 
     def _draw_status(self) -> None:
         n = self.ntp
-        sync = self.query_one("#sync", Static)
-        src = self.query_one("#sources", DataTable)
-        srv = self.query_one("#servers", DataTable)
+        sync = self._q("#sync", Static)
+        src = self._q("#sources", DataTable)
+        srv = self._q("#servers", DataTable)
         src.clear()
         srv.clear()
         if n is None:
@@ -516,7 +553,7 @@ class NtsTopApp(App[None]):
             )
 
     def _draw_checks(self) -> None:
-        table = self.query_one("#checks", DataTable)
+        table = self._q("#checks", DataTable)
         keep = table.cursor_row
         rows = checks.build(
             self.ntp,
@@ -540,10 +577,10 @@ class NtsTopApp(App[None]):
 
     def _draw_hint(self) -> None:
         rows = getattr(self, "_check_rows", [])
-        table = self.query_one("#checks", DataTable)
+        table = self._q("#checks", DataTable)
         idx = table.cursor_row
         hint = rows[idx].hint if 0 <= idx < len(rows) else ""
-        self.query_one("#hint", Static).update(Text(hint))
+        self._q("#hint", Static).update(Text(hint))
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         """Show the hint of the highlighted check."""
@@ -587,7 +624,7 @@ class NtsTopApp(App[None]):
         return rows
 
     def _draw_config(self) -> None:
-        table = self.query_one("#cfg", DataTable)
+        table = self._q("#cfg", DataTable)
         keep = table.cursor_row
         table.clear()
         for key, kind, entry, state in self._config_rows():
@@ -613,8 +650,75 @@ class NtsTopApp(App[None]):
             note.append("  s review and save   d changes   u discard")
         else:
             note.append("no changes", style="dim")
-        self.query_one("#cfgnote", Static).update(note)
+        self._q("#cfgnote", Static).update(note)
         self._draw_head()
+
+    # ------------------------------------------------------------------ other hosts
+
+    def _draw_lan(self) -> None:
+        table = self._q("#lantable", DataTable)
+        keep = table.cursor_row
+        table.clear()
+        for h in self.cfg.lan_hosts:
+            when, result = self.lan_last.get(h.label, (0.0, ""))
+            if result:
+                at = datetime.fromtimestamp(when, self.cfg.tz)
+                bad = result != "ok"
+                last = Text(f"{result}  {at:%H:%M:%S}", style="bold red" if bad else "green")
+            else:
+                last = Text("-", style="dim")
+            addr = h.host if h.port == 22 else f"{h.host}:{h.port}"
+            table.add_row(Text(h.label), Text(addr), Text(h.user), last, key=h.label)
+        if table.row_count:
+            table.move_cursor(row=min(keep, table.row_count - 1))
+        note = Text()
+        if not self.cfg.lan_hosts:
+            note.append(
+                "No computers configured. Set LAN_HOSTS=name=user@host,... (docs/CONFIG.md)"
+            )
+        else:
+            note.append("Enter: pull ntp-ctl status from the highlighted computer (read-only)")
+        self._q("#lannote", Static).update(note)
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        """Enter on a row of the Hosts table pulls that computer."""
+        if event.data_table.id == "lantable":
+            self.action_lan_pull()
+        elif event.data_table.id == "cfg" and self.can_edit:
+            self.action_cfg_edit()
+
+    def action_lan_pull(self) -> None:
+        """ssh to the highlighted computer, run ntp-ctl status and show the output."""
+        table = self._q("#lantable", DataTable)
+        if self._busy_lan or not self.cfg.lan_hosts or table.row_count == 0:
+            return
+        host = self.cfg.lan_hosts[table.cursor_row]
+        self._busy_lan = True
+        modal = RunModal(f"ntp-ctl status on {host.label} ({host.user}@{host.host})")
+        self.push_screen(modal)
+
+        def work() -> None:
+            result = "ok"
+            try:
+                rc = self.lan.pull(
+                    host, lambda ln, err: self.call_from_thread(modal.write, ln, err=err)
+                )
+                if rc != 0:
+                    result = f"exit {rc}"
+                self.call_from_thread(
+                    modal.done, rc == 0, "done" if rc == 0 else f"ntp-ctl exited with {rc}"
+                )
+            except RemoteError as exc:
+                result = exc.kind
+                self.call_from_thread(modal.done, False, str(exc))
+            self.call_from_thread(self._lan_done, host.label, result)
+
+        self.run_worker(work, thread=True, group="lan")
+
+    def _lan_done(self, label: str, result: str) -> None:
+        self._busy_lan = False
+        self.lan_last[label] = (time.time(), result)
+        self._draw_lan()
 
     # ------------------------------------------------------------------ verify
 
@@ -661,7 +765,7 @@ class NtsTopApp(App[None]):
 
     def _selected(self) -> tuple[str, str, int | None] | None:
         """``(kind, name, index)`` of the cursor row: ``arr``/``sc`` plus the variable name."""
-        table = self.query_one("#cfg", DataTable)
+        table = self._q("#cfg", DataTable)
         if self.doc is None or not self.doc.editable or table.row_count == 0:
             return None
         key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value or ""
@@ -779,7 +883,7 @@ class NtsTopApp(App[None]):
         if doc is None or arr is None:
             return
         name, index = arr
-        table = self.query_one("#cfg", DataTable)
+        table = self._q("#cfg", DataTable)
         new = doc.move(name, index, step)
         self._draw_config()
         if new != index:

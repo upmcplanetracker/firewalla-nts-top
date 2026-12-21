@@ -15,9 +15,10 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import IO
 
-from ntstop.config import Config
+from ntstop.config import Config, LanHost
 
 MAX_OUTPUT = 4 * 1024 * 1024  # bytes read from one remote command
 
@@ -30,17 +31,25 @@ class RemoteError(Exception):
         self.kind = kind
 
 
-def ssh_prefix(cfg: Config) -> list[str]:
-    """argv prefix for a hardened, non-interactive ssh connection."""
-    cfg.run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return [
+def _ssh_argv(
+    cfg: Config,
+    *,
+    key: Path,
+    known_hosts: Path,
+    user: str,
+    host: str,
+    port: int,
+    multiplex: bool,
+) -> list[str]:
+    """argv prefix for a hardened, non-interactive ssh connection (key only, pinned host key)."""
+    argv = [
         "ssh",
         "-F",
         "/dev/null",
         "-i",
-        str(cfg.fw_ssh_key),
+        str(key),
         "-p",
-        str(cfg.fw_port),
+        str(port),
         "-o",
         "BatchMode=yes",
         "-o",
@@ -48,7 +57,7 @@ def ssh_prefix(cfg: Config) -> list[str]:
         "-o",
         "StrictHostKeyChecking=yes",
         "-o",
-        f"UserKnownHostsFile={cfg.fw_known_hosts}",
+        f"UserKnownHostsFile={known_hosts}",
         "-o",
         "GlobalKnownHostsFile=/dev/null",
         "-o",
@@ -59,12 +68,20 @@ def ssh_prefix(cfg: Config) -> list[str]:
         "ServerAliveInterval=15",
         "-o",
         "ServerAliveCountMax=2",
-        "-o",
-        "ControlMaster=auto",
-        "-o",
-        f"ControlPath={cfg.run_dir}/ssh-%C",
-        "-o",
-        "ControlPersist=120",
+    ]
+    if multiplex:
+        argv += [
+            "-o",
+            "ControlMaster=auto",
+            "-o",
+            f"ControlPath={cfg.run_dir}/ssh-%C",
+            "-o",
+            "ControlPersist=120",
+        ]
+    else:  # one-off pulls leave no background connection behind
+        argv += ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
+    return [
+        *argv,
         "-o",
         "LogLevel=ERROR",
         "-o",
@@ -72,9 +89,36 @@ def ssh_prefix(cfg: Config) -> list[str]:
         "-o",
         "ClearAllForwardings=yes",
         "-T",
-        f"{cfg.fw_user}@{cfg.fw_host}",
+        f"{user}@{host}",
         "--",
     ]
+
+
+def ssh_prefix(cfg: Config) -> list[str]:
+    """argv prefix for the Firewalla (connection is kept open for reuse)."""
+    cfg.run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return _ssh_argv(
+        cfg,
+        key=cfg.fw_ssh_key,
+        known_hosts=cfg.fw_known_hosts,
+        user=cfg.fw_user,
+        host=cfg.fw_host,
+        port=cfg.fw_port,
+        multiplex=True,
+    )
+
+
+def lan_prefix(cfg: Config, host: LanHost) -> list[str]:
+    """argv prefix for one other LAN computer (its own key and known_hosts, no multiplexing)."""
+    return _ssh_argv(
+        cfg,
+        key=cfg.lan_ssh_key,
+        known_hosts=cfg.lan_known_hosts,
+        user=host.user,
+        host=host.host,
+        port=host.port,
+        multiplex=False,
+    )
 
 
 def _classify(stderr: str) -> str:

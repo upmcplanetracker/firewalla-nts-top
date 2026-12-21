@@ -19,6 +19,10 @@ its value. `ntstop check-config` prints the effective settings.
 | `POLL_SECONDS` | `60` | `ntp-ctl status` interval, 10-3600 (only while a page is open) |
 | `SETUP_POLL_MINUTES` | `5` | `--status --json` interval, 1-60 |
 | `OFFSET_WARN_MS` | `5` | Source offset above this is a WARN |
+| `LAN_HOSTS` | empty | Computers for the Hosts view: `label=user@host[:port]`, comma separated; IPv6 as `[addr]`. See [LAN.md](LAN.md) |
+| `LAN_SSH_KEY` | `/run/secrets/lan_ssh_key` | Dedicated private key for those computers (required when `LAN_HOSTS` is set) |
+| `LAN_KNOWN_HOSTS` | `/run/secrets/lan_known_hosts` | Pinned host keys for them (checked strictly; required when `LAN_HOSTS` is set) |
+| `LAN_NTP_CTL` | `ntp-ctl` | Command run there as `<LAN_NTP_CTL> status` |
 | `CONFIG_EDIT` | `off` | Allow editing in the terminal UI |
 | `CONFIG_EDIT_WEB` | `off` | Also allow editing in the browser (needs `CONFIG_EDIT=on`) |
 | `APPLY_TIMEOUT` | `300` | Seconds for save/apply/verify runs |
