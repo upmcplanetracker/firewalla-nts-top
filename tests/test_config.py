@@ -78,3 +78,35 @@ def test_missing_host_only_matters_for_ssh() -> None:
     with pytest.raises(config.ConfigError):
         config.load({})
     assert config.load({}, require_ssh=False).fw_host == ""
+
+
+def test_lan_hosts_parse(make_cfg, tmp_path) -> None:
+    key = tmp_path / "key"
+    known = tmp_path / "known"
+    cfg = make_cfg(
+        LAN_HOSTS="pihole1=eric@192.168.1.39, v6=eric@[fd00::1]:2222",
+        LAN_SSH_KEY=str(key),
+        LAN_KNOWN_HOSTS=str(known),
+    )
+    assert [(h.label, h.user, h.host, h.port) for h in cfg.lan_hosts] == [
+        ("pihole1", "eric", "192.168.1.39", 22),
+        ("v6", "eric", "fd00::1", 2222),
+    ]
+    assert not make_cfg().lan_hosts
+
+
+@pytest.mark.parametrize(
+    "value", ["nolabel", "a=b", "a=eric@host;rm", "a=eric@h:99999", "a=eric@h,a=eric@h2"]
+)
+def test_lan_hosts_rejects_bad_entries(make_cfg, tmp_path, value) -> None:
+    with pytest.raises(config.ConfigError, match="LAN_HOSTS"):
+        make_cfg(
+            LAN_HOSTS=value,
+            LAN_SSH_KEY=str(tmp_path / "key"),
+            LAN_KNOWN_HOSTS=str(tmp_path / "known"),
+        )
+
+
+def test_lan_hosts_need_readable_key_files(make_cfg, tmp_path) -> None:
+    with pytest.raises(config.ConfigError, match="LAN_SSH_KEY"):
+        make_cfg(LAN_HOSTS="a=eric@h", LAN_SSH_KEY=str(tmp_path / "missing"))
