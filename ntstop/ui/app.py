@@ -207,7 +207,7 @@ class NtsTopApp(App[None]):
             self.query_one(KeyBar).flash()
         return await super().run_action(action, default_namespace, *args)
 
-    def get_system_commands(self, screen: Screen) -> Iterable[SystemCommand]:
+    def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
         """Command palette: drop Screenshot, Quit and Keys (Keys is on the bottom bar, F1)."""
         dropped = {"Screenshot", "Quit", "Keys"}
         for cmd in super().get_system_commands(screen):
