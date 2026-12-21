@@ -17,10 +17,10 @@ from ntstop import checks, cli, config, startup, summary
 from ntstop.lan import summarize
 from ntstop.model import Backup, LastInstall, ServerStats, SetupStatus
 from ntstop.ui.app import NtsTopApp, sparkline, with_delta
-from ntstop.ui.modals import ConfirmModal, PickModal, RunModal
+from ntstop.ui.modals import ConfirmModal, InputModal, PickModal, RunModal
 from tests.conftest import FIXTURES, FakeFw
 from tests.test_checks import ntp
-from tests.test_ui import settle, text_of
+from tests.test_ui import app_for, settle, text_of
 
 HEALTHY = (FIXTURES / "ntp-ctl-healthy.txt").read_text()
 
@@ -290,3 +290,34 @@ def test_status_parse_of_old_scripts_has_no_extras() -> None:
     assert st.features == ()
     assert not st.env_legacy
     assert st.last_install is None
+
+
+async def test_add_is_refused_on_a_setting_row(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        table = app.query_one("#cfg")
+        table.move_cursor(row=table.row_count - 1)  # a setting, e.g. observation_path
+        await pilot.press("a")
+        assert not isinstance(app.screen, InputModal)
+        assert app.doc is not None
+        assert not app.doc.dirty
+
+
+async def test_add_goes_to_the_highlighted_list_and_empty_lists_stay_addable(
+    fake_fw: FakeFw,
+) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        table = app.query_one("#cfg")
+        keys = [k.value for k in table.rows]
+        assert app.doc is not None
+        assert not app.doc.items("NTPD_RS_INTERCEPT_EXEMPT")
+        table.move_cursor(row=keys.index("new:NTPD_RS_INTERCEPT_EXEMPT"))
+        await pilot.press("a")
+        assert isinstance(app.screen, InputModal)
+        await pilot.press(*"11:22:33:44:55:66", "enter")
+        assert [i.text for i in app.doc.items("NTPD_RS_INTERCEPT_EXEMPT")] == ["11:22:33:44:55:66"]
