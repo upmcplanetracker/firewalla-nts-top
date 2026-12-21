@@ -10,7 +10,8 @@ layouts the installer's own docs describe are edited:
   ``--verify-sources --fix``)
 
 Anything else that touches one of those variables (``+=``, a command substitution, an entry on
-the same line as other code, two definitions) makes :attr:`EnvDoc.problems` non-empty and the
+the same line as other code, two definitions, an indexed ``NAME[i]=``, ``readonly``/``local``/
+``unset``, or any other line that names one) makes :attr:`EnvDoc.problems` non-empty and the
 document read-only: the UI then tells the user to edit the file by hand instead of guessing. The
 script's own ``--validate`` stays the authority; callers compare its parse with
 :meth:`EnvDoc.enabled` before installing anything.
@@ -32,6 +33,7 @@ SCALARS = (
 )
 READ_ONLY_SCALARS = ("NTPD_RS_DEB_URL", "NTPD_RS_DEB_SHA256")
 _TRACKED = (*ARRAYS, *SCALARS, *READ_ONLY_SCALARS)
+_MENTION = re.compile(r"\b(" + "|".join(_TRACKED) + r")\b")
 
 # Text allowed inside the quotes of an entry: no shell syntax of any kind.
 _SAFE = r"[^\"'\\$`\n\r]"
@@ -115,6 +117,8 @@ class EnvDoc:
         self._scalars: dict[str, _Scalar] = {}
         if "\r" in text:
             self.problems.append("the file has Windows (CRLF) line endings")
+        if text.startswith("\ufeff"):
+            self.problems.append("the file starts with a byte-order mark (bash reads it as text)")
         i = 0
         while i < len(self.lines):
             i = self._scan_line(i)
@@ -124,11 +128,14 @@ class EnvDoc:
         if not line.strip() or line.lstrip().startswith("#"):
             return i + 1
         m = _ASSIGN.match(line)
-        if m is None:
+        if m is None or m.group(1) not in _TRACKED:
+            # bash still sees `NAME[3]="x"`, `readonly NAME=...`, `unset NAME` and the like; an
+            # editor that ignored them would save a file whose meaning it never showed.
+            other = _MENTION.search(line)
+            if other is not None:
+                self._problem(i, other.group(1), "a line this editor does not understand")
             return i + 1
         name, op, rest = m.group(1), m.group(2), m.group(3).strip()
-        if name not in _TRACKED:
-            return i + 1
         if name in ARRAYS:
             return self._scan_array(i, name, op, rest)
         self._scan_scalar(i, name, op, rest)

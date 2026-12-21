@@ -18,5 +18,10 @@ browser / terminal --> nts-top (one process per page) --SSH--> Firewalla
   script itself (it sources the file as root, so nothing is trusted from this side), then
   installed with the SHA-256 of what you edited. The script refuses if the file changed
   meanwhile and keeps a timestamped backup. **Save + apply** then runs the script's normal apply.
+  Before installing, nts-top checks that the script parsed the same entries the editor shows.
+- **Interruptions**: the copy sent to the Firewalla is hash-checked before use, and the install
+  runs detached there (`setsid`, output to a file in `/tmp`). Closing the page, a container
+  restart or `APPLY_TIMEOUT` only stops the watching; the script finishes. Afterwards nts-top
+  re-reads the file: saved, not saved (edits kept), or changed by someone else (edits kept).
 - **Backend seam**: `ntstop/backends/` holds the per-daemon parser. ntpd-rs 1.x today; a Statime 2.0
   backend can declare live reload and skip the restart.

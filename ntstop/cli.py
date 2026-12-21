@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 
 from ntstop import __version__, config, startup
 
+HEALTH_DEADLINE = 25.0  # seconds; the image's HEALTHCHECK timeout is 30
+
 # textual-serve's page leaves the keyboard unfocused until the terminal is clicked. Focus
 # xterm's input once the app has drawn (``-first-byte`` is set by textual.js).
 _FOCUS_SCRIPT = """<script>
@@ -150,7 +152,9 @@ def _healthcheck() -> int:
     from ntstop.fw import Firewalla, FwError  # noqa: PLC0415
 
     try:
-        Firewalla(cfg).ntp_status()
+        # Below the 30 s health timeout of compose/Quadlet, so a slow answer is "unhealthy",
+        # not a killed check.
+        Firewalla(cfg).ntp_status(timeout=HEALTH_DEADLINE)
     except FwError as exc:
         print(f"unhealthy: {exc}", file=sys.stderr)
         return 1

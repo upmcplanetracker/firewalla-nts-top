@@ -61,17 +61,21 @@ class NtpStatus:
     sync: SyncStatus
     sources: tuple[Source, ...]
     servers: tuple[ServerStats, ...]
-    fw_time: int | None = None  # Firewalla's clock (epoch) when the command ran
-    local_time: float = 0.0  # this host's clock when the answer arrived
+    fw_time: float | None = None  # Firewalla's clock (epoch) halfway through the remote command
+    local_time: float = 0.0  # this host's clock halfway through the same SSH call
     rtt: float = 0.0  # seconds the whole SSH round trip took
     used_sudo: bool = False
 
     @property
     def skew(self) -> float | None:
-        """Firewalla clock minus this host's clock, seconds (± half a round trip)."""
+        """Firewalla clock minus this host's clock, seconds.
+
+        Both readings are midpoints of the same call (the remote one inside the local one), so a
+        symmetric network cancels out, as in NTP itself. The error is at most half the round trip.
+        """
         if self.fw_time is None:
             return None
-        return self.fw_time - (self.local_time - self.rtt / 2)
+        return self.fw_time - self.local_time
 
 
 @dataclass(frozen=True, slots=True)

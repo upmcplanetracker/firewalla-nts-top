@@ -52,3 +52,13 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] ui: view 4, Enter/`l` pull in a streaming dialog, last-pull column
 - [x] docs: README line, CONFIG.md, LAN.md, .env.example, Quadlet, compose
 - [ ] Eric: create the key, add the restricted `authorized_keys` line on each host, pin host keys
+
+## E. Boundary hardening (plan.md section 15, branch `fix/boundary-hardening`)
+- [x] fw: RemoteError -> FwError; detached install with stage hash check; reconcile data
+- [x] fw: skew from remote midpoints; monotonic cache freshness; mkstemp; noise-tolerant parsing
+- [x] remote: stream always kills/reaps; TimeoutExpired handled
+- [x] envfile: unrecognised lines naming tracked variables -> read-only; BOM
+- [x] ui: workers never crash the app; reconcile after install; snapshot check; confirms; backups best effort
+- [x] cli: healthcheck deadline; APPLY_TIMEOUT default 1200 (only limits watching)
+- [x] tests for each; docs
+- [ ] PR -> `main`

@@ -17,10 +17,10 @@ from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.widgets import ContentSwitcher, DataTable, Static
 
-from ntstop import __version__, checks, fields
+from ntstop import __version__, checks, envfile, fields
 from ntstop.config import Config
 from ntstop.envfile import ARRAYS, SCALARS, EnvDoc, EnvEditError
-from ntstop.fw import Firewalla, FwError
+from ntstop.fw import Firewalla, FwError, InstallResult, validation_mismatch
 from ntstop.lan import LanClient
 from ntstop.model import Backup, EnvFile, NtpStatus, SetupStatus
 from ntstop.remote import RemoteError
@@ -369,19 +369,19 @@ class NtsTopApp(App[None]):
                     f"ssh {ntp.rtt * 1000:.0f} ms"
                 )
                 self.call_from_thread(self._ntp_done, ntp, "")
-            except FwError as exc:
+            except Exception as exc:
                 ok = False
-                say(f"  failed: {exc}", True)
-                self.call_from_thread(self._ntp_done, None, str(exc))
+                say(f"  failed: {_why(exc)}", True)
+                self.call_from_thread(self._ntp_done, None, _why(exc))
             say("setup status (--status --json) ...")
             try:
                 setup = self.fw.setup_status()
                 say("  ok")
                 self.call_from_thread(self._setup_done, setup, "")
-            except FwError as exc:
+            except Exception as exc:
                 ok = False
-                say(f"  failed: {exc}", True)
-                self.call_from_thread(self._setup_done, None, str(exc))
+                say(f"  failed: {_why(exc)}", True)
+                self.call_from_thread(self._setup_done, None, _why(exc))
             self.call_from_thread(self._refresh_done, modal, ok)
 
         self.run_worker(work, thread=True, group="refresh")
@@ -711,7 +711,11 @@ class NtsTopApp(App[None]):
             except RemoteError as exc:
                 result = exc.kind
                 self.call_from_thread(modal.done, False, str(exc))
-            self.call_from_thread(self._lan_done, host.label, result)
+            except Exception as exc:
+                result = "error"
+                self.call_from_thread(modal.done, False, _why(exc))
+            finally:
+                self.call_from_thread(self._lan_done, host.label, result)
 
         self.run_worker(work, thread=True, group="lan")
 
@@ -732,8 +736,8 @@ class NtsTopApp(App[None]):
                 rc = self.fw.verify_sources(
                     lambda ln, err: self.call_from_thread(modal.write, ln, err=err)
                 )
-            except FwError as exc:
-                self.call_from_thread(modal.done, False, str(exc))
+            except Exception as exc:
+                self.call_from_thread(modal.done, False, _why(exc))
                 return
             msg = "all sources fine" if rc == 0 else f"finished with problems (exit {rc})"
             self.call_from_thread(modal.done, rc == 0, msg)
@@ -742,15 +746,22 @@ class NtsTopApp(App[None]):
 
     # ------------------------------------------------------------------ config editing
 
+    def _fetch_env(self) -> tuple[EnvFile | None, list[Backup], str]:
+        """Read the env file and its backups (worker thread). Backups are best effort."""
+        try:
+            env = self.fw.read_env()
+        except Exception as exc:
+            return None, [], _why(exc)
+        try:
+            backups = self.fw.backups()
+        except Exception:
+            log.warning("could not list env backups", exc_info=True)
+            backups = []
+        return env, backups, ""
+
     def _load_env(self) -> None:
         def work() -> None:
-            try:
-                env = self.fw.read_env()
-                backups = self.fw.backups()
-            except FwError as exc:
-                self.call_from_thread(self._env_loaded, None, [], str(exc))
-                return
-            self.call_from_thread(self._env_loaded, env, backups, "")
+            self.call_from_thread(self._env_loaded, *self._fetch_env())
 
         self.run_worker(work, thread=True, group="env")
 
@@ -909,9 +920,24 @@ class NtsTopApp(App[None]):
         return t
 
     def action_cfg_discard(self) -> None:
-        """Throw away unsaved edits and re-read the file from the Firewalla."""
-        if self.doc is None:
+        """Throw away unsaved edits and re-read the file from the Firewalla (asks when dirty)."""
+        doc = self.doc
+        if doc is None:
             return
+        if doc.dirty:
+
+            def done(yes: bool | None) -> None:
+                if yes:
+                    self._discard()
+
+            self.push_screen(
+                ConfirmModal("Discard changes", self._diff_text(doc), "Discard these changes?"),
+                done,
+            )
+            return
+        self._discard()
+
+    def _discard(self) -> None:
         self.doc = None
         self.env_error = ""
         self._draw_config()
@@ -951,6 +977,9 @@ class NtsTopApp(App[None]):
             f"Replace the live env file with {backup.name} and apply it.\n"
             "The current file is backed up first."
         )
+        if self.doc is not None and self.doc.dirty:
+            body.append("\n\nYour unsaved changes below will be discarded:\n", style="bold yellow")
+            body.append_text(self._diff_text(self.doc))
 
         def done(yes: bool | None) -> None:
             if yes:
@@ -979,8 +1008,8 @@ class NtsTopApp(App[None]):
         def work() -> None:
             try:
                 result = self.fw.validate(text)
-            except FwError as exc:
-                self.call_from_thread(self._validated, text, None, str(exc), mode)
+            except Exception as exc:
+                self.call_from_thread(self._validated, text, None, _why(exc), mode)
                 return
             self.call_from_thread(self._validated, text, result, "", mode)
 
@@ -995,9 +1024,23 @@ class NtsTopApp(App[None]):
         if result is None:
             self.push_screen(TextModal("Validation failed", Text(error, style="red")))
             return
+        if doc.text != text:
+            # Edited while the script was validating: what was checked is not what is on screen.
+            self.notify("The file was edited during validation; save again.", severity="warning")
+            return
         if not result.ok:
             body = Text("The Firewalla's script rejected this file:\n\n", style="bold red")
             body.append("\n".join(f"- {e}" for e in result.errors))
+            self.push_screen(TextModal("Not saved", body))
+            return
+        mismatch = validation_mismatch(text, result)
+        if mismatch:
+            body = Text(
+                "The script reads this file differently from the editor, so saving could change "
+                "entries you cannot see here. Edit it by hand.\n\n",
+                style="bold red",
+            )
+            body.append("\n".join(f"- {m}" for m in mismatch))
             self.push_screen(TextModal("Not saved", body))
             return
         body = self._diff_text(doc)
@@ -1029,43 +1072,99 @@ class NtsTopApp(App[None]):
         env = self.env
         if env is None:
             return
+        base = env.sha256
         modal = RunModal("Apply" if apply else "Save")
         self.push_screen(modal)
 
         def work() -> None:
+            res: InstallResult | None = None
             try:
                 res = self.fw.install(
                     text,
-                    env.sha256,
+                    base,
                     apply=apply,
                     emit=lambda ln, err: self.call_from_thread(modal.write, ln, err=err),
                     install_path=install_path,
                 )
-            except FwError as exc:
-                self.call_from_thread(modal.done, False, str(exc))
-                return
-            if not res.installed:
-                self.call_from_thread(
-                    modal.done, False, "NOT installed: the file changed on the Firewalla or failed"
-                )
-            elif res.apply_ok:
-                backup = f" (backup {res.backup.rsplit('/', 1)[-1]})" if res.backup else ""
-                msg = "applied" if apply else "saved"
-                self.call_from_thread(modal.done, True, f"{msg}{backup}")
-            else:
-                self.call_from_thread(
-                    modal.done, False, f"installed, but apply failed (exit {res.rc})"
-                )
-            self.call_from_thread(self._after_install)
+                ok, msg = _install_message(res, apply)
+            except Exception as exc:
+                ok, msg = False, _why(exc)
+            self.call_from_thread(modal.done, ok, msg)
+            # Whatever happened (even a lost connection), re-read the file to learn the truth.
+            fetched = self._fetch_env()
+            lost = res is None or res.lost
+            self.call_from_thread(
+                self._reconcile, fetched, text, base, install_path is not None, lost
+            )
 
         self.run_worker(work, thread=True, group="install")
 
-    def _after_install(self) -> None:
-        self.doc = None
+    def _reconcile(
+        self,
+        fetched: tuple[EnvFile | None, list[Backup], str],
+        text: str,
+        base: str,
+        restore: bool,
+        lost: bool = False,
+    ) -> None:
+        """Decide what the editor shows after an install attempt, from the live file.
+
+        live == edited text: saved, start fresh. live == the file the edits began from: not
+        saved, edits kept. Anything else: someone else changed it; edits kept for reference,
+        saving stays refused (the old hash no longer matches) until ``u`` reloads.
+        """
+        env, backups, error = fetched
         self._next_ntp = self._next_setup = 0.0
-        self._load_env()
         self._tick(force=True)
+        if env is None:
+            self.env_error = f"could not re-read the env file: {error}"
+            self._draw_config()
+            self.refresh_bindings()
+            return
+        self.env_error = ""
+        doc = self.doc
+        keep = not restore and doc is not None and doc.dirty
+        saved = not restore and env.sha256 == envfile.sha256(text)
+        if saved or not keep or doc is None:
+            self._env_loaded(env, backups, "")
+            return
+        self.backups = backups
+        if env.sha256 == base and lost:
+            self.env_error = (
+                "Lost contact during the save; it may still finish on the Firewalla. Your edits "
+                "are kept. Press u in a minute to reload."
+            )
+        elif env.sha256 == base:
+            self.notify("Not saved; your changes are kept.", severity="warning")
+        else:
+            self.env_error = (
+                "The env file changed on the Firewalla; nothing was overwritten. Your edits are "
+                "kept (d shows them). Press u to reload, then redo them."
+            )
+        self._draw_config()
         self.refresh_bindings()
+
+
+def _why(exc: BaseException) -> str:
+    """A message for the UI; unexpected errors are logged with their traceback."""
+    if isinstance(exc, FwError):
+        return str(exc)
+    log.error("unexpected error", exc_info=exc)
+    return f"unexpected error: {exc}"
+
+
+def _install_message(res: InstallResult, apply: bool) -> tuple[bool, str]:
+    """``(ok, line)`` for the run window."""
+    backup = f" (backup {res.backup.rsplit('/', 1)[-1]})" if res.backup else ""
+    if res.lost:
+        state = "the file was installed" if res.installed else "it may or may not have finished"
+        return False, f"{res.error}; {state}. Status and Check show the result."
+    if not res.installed:
+        why = res.error or "the file changed on the Firewalla or failed"
+        return False, f"NOT installed: {why}"
+    if res.apply_ok:
+        return True, f"{'applied' if apply else 'saved'}{backup}"
+    return False, f"installed{backup}, but apply failed (exit {res.rc})"
 
 
 def run(cfg: Config, surface: str = "tui") -> None:

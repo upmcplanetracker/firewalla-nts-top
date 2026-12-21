@@ -12,4 +12,5 @@
 4. **Check.** `ssh pi@<fw> sudo /home/pi/.firewalla/config/post_main.d/install_and_enforce_ntpd-rs.sh --status --json | jq .`
    should print a JSON document with `"api": 1`.
 
-nts-top installs nothing on the Firewalla. It never uses apt or dpkg there.
+nts-top installs nothing on the Firewalla. It never uses apt or dpkg there. It relies on the
+stock `bash`, `setsid`, `tail`, `sed` and `sha256sum` that Firewalla's Ubuntu already has.

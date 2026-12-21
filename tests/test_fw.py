@@ -3,13 +3,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 
 import pytest
 
 from ntstop import envfile
-from ntstop.fw import FwError, ScriptTooOld
+from ntstop.fw import FwError, ScriptTooOld, _epoch, validation_mismatch
+from ntstop.model import Validation
 from ntstop.remote import RemoteError
 from tests.conftest import FakeFw
 
@@ -198,3 +200,150 @@ def test_unreachable_host_raises_remote_error(fake_fw: FakeFw) -> None:
     # a plain (non-ssh) prefix never maps 255 to a connection error
     with pytest.raises((FwError, RemoteError)):
         fake_fw.fw.setup_status()
+
+
+# ---------------------------------------------------------------- boundary hardening
+
+
+def _sha_stub(fake_fw: FakeFw) -> None:
+    """A sha256sum that lies while FAKE_DIR/bad-sha exists (a stage copy cut short)."""
+    real = shutil.which("sha256sum")
+    stub = fake_fw.dir.parent / "bin" / "sha256sum"
+    stub.write_text(
+        f'#!/bin/sh\n[ -f "$FAKE_DIR/bad-sha" ] && {{ echo "{"0" * 64}  -"; exit 0; }}\n'
+        f'exec {real} "$@"\n'
+    )
+    stub.chmod(0o755)
+
+
+def _stages(fake_fw: FakeFw) -> list[Path]:
+    return [p for p in fake_fw.env_path.parent.iterdir() if ".ntstop-stage" in p.name]
+
+
+def test_connection_failures_are_fw_errors(fake_fw: FakeFw) -> None:
+    fake_fw.fw.remote.prefix = ["/nonexistent/ssh"]
+    for call in (
+        lambda: fake_fw.fw.ntp_status(force=True),
+        fake_fw.fw.setup_status,
+        fake_fw.fw.read_env,
+        fake_fw.fw.backups,
+        lambda: fake_fw.fw.validate("x\n"),
+        lambda: fake_fw.fw.verify_sources(lambda *_: None),
+    ):
+        with pytest.raises(FwError) as info:
+            call()
+        assert info.value.kind == "exec"
+
+
+def test_install_connection_failure_is_reported_not_raised(fake_fw: FakeFw) -> None:
+    fake_fw.fw.remote.prefix = ["/nonexistent/ssh"]
+    res = fake_fw.fw.install("x\n", "0" * 64, apply=False, emit=lambda *_: None)
+    assert res.lost
+    assert not res.installed
+
+
+def test_interrupted_install_still_finishes_on_the_firewalla(fake_fw: FakeFw) -> None:
+    """Stopping the watch (tab closed, container restart, timeout) must not kill the script."""
+    (fake_fw.dir / "install-delay").write_text("2")
+    object.__setattr__(fake_fw.cfg, "apply_timeout", 1)
+    old = fake_fw.fw.read_env()
+    new_text = old.text + "# finished without us\n"
+    res = fake_fw.fw.install(new_text, old.sha256, apply=True, emit=lambda *_: None)
+    assert res.lost
+    assert "may still be running" in res.error
+    for _ in range(80):
+        if fake_fw.env_path.read_text() == new_text and not _stages(fake_fw):
+            break
+        time.sleep(0.1)
+    assert fake_fw.env_path.read_text() == new_text
+    assert _stages(fake_fw) == []  # the detached run cleaned up after itself
+
+
+def test_install_refuses_a_stage_that_does_not_match(fake_fw: FakeFw) -> None:
+    _sha_stub(fake_fw)
+    (fake_fw.dir / "bad-sha").write_text("")
+    old = fake_fw.fw.read_env()
+    res = fake_fw.fw.install(old.text + "#x\n", old.sha256, apply=True, emit=lambda *_: None)
+    assert not res.installed
+    assert res.rc == 98
+    assert "does not match" in res.error
+    assert fake_fw.env_path.read_text() == old.text
+    assert _stages(fake_fw) == []
+    assert not any(c.startswith("install") for c in fake_fw.calls())  # script never ran
+    with pytest.raises(FwError, match="does not match"):
+        fake_fw.fw.validate(old.text)
+    assert _stages(fake_fw) == []
+
+
+def test_install_keeps_stdout_and_stderr_apart(fake_fw: FakeFw) -> None:
+    old = fake_fw.fw.read_env()
+    lines: list[tuple[str, bool]] = []
+    fake_fw.fw.install(old.text + "#o\n", old.sha256, apply=True, emit=lambda *a: lines.append(a))
+    assert ("[x] Configuration applied.", True) in lines
+    assert any(ln.startswith('{"api":1,"installed":true') and not err for ln, err in lines)
+    assert not any(ln.startswith("##E") for ln, _ in lines)
+
+
+def test_stale_stage_files_are_swept(fake_fw: FakeFw) -> None:
+    stale = fake_fw.env_path.parent / ".ntstop-stage.deadbeef0000"
+    stale.write_text("old")
+    os.utime(stale, (time.time() - 7200, time.time() - 7200))
+    fake_fw.fw.validate(fake_fw.fw.read_env().text)
+    assert not stale.exists()
+
+
+def test_validation_mismatch_catches_what_the_editor_cannot_see(fake_fw: FakeFw) -> None:
+    text = fake_fw.fw.read_env().text
+    assert validation_mismatch(text, fake_fw.fw.validate(text)) == []
+    sneaky = text + "eval 'NTPD_RS_NTS_'\"SERVERS=(evil.example.org)\"\n"
+    problems = validation_mismatch(sneaky, fake_fw.fw.validate(sneaky))
+    assert problems
+    assert "evil.example.org" in problems[0]
+    assert validation_mismatch(text, Validation(ok=True, config=None))
+
+
+def test_skew_is_not_skewed_by_the_cache(fake_fw: FakeFw) -> None:
+    first = fake_fw.fw.ntp_status()
+    time.sleep(1.2)
+    again = fake_fw.fw.ntp_status()  # served from the shared cache
+    assert again.fw_time == first.fw_time
+    assert first.skew is not None
+    assert again.skew is not None
+    assert abs(first.skew) < 0.5
+    assert abs(again.skew - first.skew) < 0.01  # was off by the cache age before
+
+
+def test_cache_freshness_ignores_wall_clock_and_bad_entries(fake_fw: FakeFw) -> None:
+    fake_fw.fw.ntp_status()
+    path = fake_fw.cfg.run_dir / "ntp-status.json"
+    entry = json.loads(path.read_text())
+    # A wall-clock step does not matter: mtime far in the future is still read by monotonic age.
+    os.utime(path, (time.time() + 3600, time.time() + 3600))
+    assert fake_fw.fw._read_cache() is not None
+    for mono in (time.monotonic() + 60, time.monotonic() - 60):  # from the future / too old
+        path.write_text(json.dumps({**entry, "mono": mono}))
+        assert fake_fw.fw._read_cache() is None
+    path.write_text(json.dumps({**entry, "v": 1}))
+    assert fake_fw.fw._read_cache() is None
+    path.write_text("{not json")
+    assert fake_fw.fw._read_cache() is None
+
+
+def test_output_noise_from_a_login_script_is_tolerated(fake_fw: FakeFw) -> None:
+    fake_fw.fw.remote.prefix = ["bash", "-c", 'echo "Welcome to Firewalla"; eval "$1"', "_"]
+    st = fake_fw.fw.ntp_status(force=True)
+    assert st.fw_time is not None
+    assert abs(st.fw_time - time.time()) < 5
+    assert fake_fw.fw.setup_status().api == 1
+
+
+def test_epoch_parsing() -> None:
+    assert _epoch("1797794607.250000000") == pytest.approx(1797794607.25)
+    assert _epoch("1797794607.N") == 1797794607  # date without %N support
+    assert _epoch("banner") is None
+
+
+def test_read_env_refuses_an_oversized_file(fake_fw: FakeFw) -> None:
+    fake_fw.env_path.write_text("#" * (300 * 1024))
+    with pytest.raises(FwError, match="unexpectedly large"):
+        fake_fw.fw.read_env()
