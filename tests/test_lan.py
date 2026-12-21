@@ -57,7 +57,10 @@ async def test_enter_pulls_highlighted_host(fake_fw: FakeFw) -> None:
         await pilot.press("escape")
         await settle(pilot, lambda: "pihole1" in app.lan_last)
         assert app.lan_last["pihole1"][1] == "ok"
-        assert "ok" in str(app.query_one("#lantable", DataTable).get_cell_at((0, 3)))
+        table = app.query_one("#lantable", DataTable)
+        assert "ok" in str(table.get_cell_at((0, 7)))
+        assert str(table.get_cell_at((0, 3))) == "yes"  # parsed: synchronized
+        assert str(table.get_cell_at((0, 4))) == "2"  # stratum
 
 
 async def test_failed_pull_is_reported(fake_fw: FakeFw) -> None:

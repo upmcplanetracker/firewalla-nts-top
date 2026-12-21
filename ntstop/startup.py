@@ -100,6 +100,10 @@ def summary_lines(cfg: Config, plan: list[Bind] | None = None) -> list[str]:
     ]
     mark = {"set": "*", "default": " ", "file": "f"}
     lines += [f"  {mark[src]} {name}={value}" for name, value, src in cfg.settings]
+    lines += [
+        f"WARNING: {name} is not a setting of this program (typo?); it is ignored"
+        for name in cfg.unknown_vars
+    ]
     lines.append(
         f"config editing in the terminal: {'ON' if cfg.config_edit else 'off (CONFIG_EDIT)'}"
     )
@@ -127,7 +131,7 @@ def report(cfg: Config, log: logging.Logger) -> int | None:
     """Log the startup summary; return an exit code if the web UI can't be exposed, else None."""
     plan = bind_plan(cfg) if cfg.web_enabled else []
     for line in summary_lines(cfg, plan):
-        log.info("%s", line)
+        (log.warning if line.startswith("WARNING:") else log.info)("%s", line)
     if not cfg.web_enabled:
         return None
     if not any(b.ok for b in plan):

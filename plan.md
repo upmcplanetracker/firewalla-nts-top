@@ -241,3 +241,20 @@ environment, container restarts). Fixes, by failure class:
 
 Out of scope here (NTS script repo): persist the last `--install-env` result for clients that
 reconnect; a `--no-wait` lock option.
+
+## 16. Improvements (Dec 20 2026, branch `feat/improvements`, stacked on section 15)
+
+Statime backend excluded (later). Each item is optional for older NTS scripts: script extras are
+used only when `--status` lists them in `features`.
+
+| Item | Design |
+|---|---|
+| Offset history | In-memory ring (60 points) per source, appended only for a new measurement (Firewalla timestamp changed, so shared-cache hits don't repeat a point); `Trend` sparkline column |
+| Counter deltas | Servers table shows `+n` since the previous measurement for Received and NTS NAK |
+| `healthcheck --strict` | Also unhealthy when not synchronized or fewer than 3 sources answer; no sudo call |
+| `/status.json` | Added to textual-serve's aiohttp app (`WEB_STATUS_JSON`, default on). ntp from the shared cache, `--status` at most every `SETUP_POLL_MINUTES`, both off the event loop. `?strict=1` answers 503 when unhealthy (uptime monitors); always 200 otherwise (dashboard widgets) |
+| Hosts view | Pull output parsed with the ntpd-rs backend: synced, stratum, worst offset, offset to the Firewalla when it is one of the host's sources |
+| Backups | Pick from a list; restore shows the diff live -> backup first; sorted by the stamp in the name (creation), mtime shown as "content from" |
+| Missing env file | Read as empty with hash `none`; the first save creates it (`--expect-sha none`) |
+| Unknown variables | Names with this program's prefixes that it does not read are listed as warnings (typos like `CONFIG_EDITS`) |
+| Script extras | `--lock-wait LOCK_WAIT` on install (default 60); Check rows for `env.legacy` and `last_install` |

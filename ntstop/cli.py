@@ -4,6 +4,7 @@
 ``ntstop web``          serve the TUI over HTTP via textual-serve (container default)
 ``ntstop check-config`` validate the environment and exit
 ``ntstop healthcheck``  exit 0 if the Firewalla answers ``ntp-ctl status``
+``ntstop healthcheck --strict``  ... and it is synchronized with at least 3 sources answering
 ``ntstop version``      print the version
 """
 
@@ -71,7 +72,7 @@ def _load(*, require_ssh: bool) -> config.Config:
         raise SystemExit(2) from exc
 
 
-def _ui() -> int:
+def _ui(_args: list[str]) -> int:
     cfg = _load(require_ssh=True)
     from ntstop.ui.app import run  # noqa: PLC0415 - keep textual out of the other commands
 
@@ -79,7 +80,7 @@ def _ui() -> int:
     return 0
 
 
-def _ui_web() -> int:
+def _ui_web(_args: list[str]) -> int:
     """The TUI as served by ``ntstop web``: same app, flagged as the web surface."""
     cfg = _load(require_ssh=True)
     from ntstop.ui.app import run  # noqa: PLC0415
@@ -88,7 +89,7 @@ def _ui_web() -> int:
     return 0
 
 
-def _web() -> int:
+def _web(_args: list[str]) -> int:
     cfg = _load(require_ssh=True)
     _logging(cfg.log_level, cfg.tz)
     log = logging.getLogger("ntstop.web")
@@ -108,8 +109,18 @@ def _web() -> int:
         log.error("no usable WEB_BIND address")
         return 2
 
+    from ntstop.summary import StatusService, json_handler  # noqa: PLC0415
+
+    status = json_handler(StatusService(cfg)) if cfg.web_status_json else None
+
     class _Serve(Server):
         """Build the browser's websocket URL from the request, not the bind address."""
+
+        async def _make_app(self) -> web.Application:
+            app = await super()._make_app()
+            if status is not None:
+                app.router.add_get("/status.json", status)
+            return app
 
         async def handle_index(self, request):  # type: ignore[no-untyped-def]
             if not cfg.web_public_url:
@@ -138,30 +149,41 @@ def _web() -> int:
     return 0
 
 
-def _check_config() -> int:
+def _check_config(_args: list[str]) -> int:
     cfg = _load(require_ssh=True)
     for line in startup.summary_lines(cfg):
         print(line)
-    print("configuration OK")
+    print("configuration OK" + (" (with warnings)" if cfg.unknown_vars else ""))
     return 0
 
 
-def _healthcheck() -> int:
-    """Healthy when the Firewalla answers ``ntp-ctl status`` (reuses the shared 15 s cache)."""
+def _healthcheck(args: list[str]) -> int:
+    """Healthy when the Firewalla answers ``ntp-ctl status`` (reuses the shared 15 s cache).
+
+    ``--strict``: also synchronized, with at least 3 sources answering."""
+    if args not in ([], ["--strict"]):
+        print("usage: ntstop healthcheck [--strict]", file=sys.stderr)
+        return 2
     cfg = _load(require_ssh=True)
+    from ntstop import summary  # noqa: PLC0415
     from ntstop.fw import Firewalla, FwError  # noqa: PLC0415
 
     try:
         # Below the 30 s health timeout of compose/Quadlet, so a slow answer is "unhealthy",
         # not a killed check.
-        Firewalla(cfg).ntp_status(timeout=HEALTH_DEADLINE)
+        ntp = Firewalla(cfg).ntp_status(timeout=HEALTH_DEADLINE)
     except FwError as exc:
         print(f"unhealthy: {exc}", file=sys.stderr)
         return 1
+    if args:
+        ok, state = summary.health(ntp)
+        if not ok:
+            print(f"unhealthy: {state}", file=sys.stderr)
+            return 1
     return 0
 
 
-def _version() -> int:
+def _version(_args: list[str]) -> int:
     print(f"nts-top {__version__}")
     return 0
 
@@ -184,4 +206,4 @@ def main(argv: list[str] | None = None) -> int:
     if handler is None:
         print(__doc__, file=sys.stderr)
         return 2
-    return handler()
+    return handler(args[1:])

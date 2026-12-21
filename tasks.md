@@ -62,3 +62,15 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] cli: healthcheck deadline; APPLY_TIMEOUT default 1200 (only limits watching)
 - [x] tests for each; docs
 - [ ] PR -> `main`
+
+## F. Improvements (plan.md section 16, branch `feat/improvements`)
+- [x] history ring + Trend sparkline; Received/NAK deltas
+- [x] healthcheck --strict; /status.json (+ ?strict=1); summary module
+- [x] Hosts view parsed summary
+- [x] backup picker + diff + name-stamp sort
+- [x] missing env file -> create on first save
+- [x] unknown-variable warnings
+- [x] script features: --lock-wait, legacy env + last install Check rows
+- [x] tests, docs
+- [ ] PR (base `fix/boundary-hardening`)
+- [ ] NTS script PR #17 merged and deployed before relying on the extras (all are optional)

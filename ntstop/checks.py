@@ -66,6 +66,18 @@ def build(
         add(_competing(setup))
         add(_hosts(setup))
         rows.extend(_intercept(setup))
+        if setup.env_legacy:
+            add(
+                CheckRow(
+                    "legacy",
+                    "Env file location",
+                    "fail",
+                    f"{setup.env_path} is the old location, deleted at every reboot",
+                    "Move it to /home/pi/.firewalla/config/ntpd-rs.env, then run --update-config.",
+                )
+            )
+        if setup.last_install is not None:
+            add(_last_install(setup))
 
     # ---- time (needs ntp-ctl status)
     if ntp is None:
@@ -152,6 +164,28 @@ def _applied(s: SetupStatus) -> CheckRow:
         "info",
         "unknown (no apply recorded yet)",
         "It is recorded after the next apply.",
+    )
+
+
+def _last_install(s: SetupStatus) -> CheckRow:
+    li = s.last_install
+    assert li is not None
+    what = "save and apply" if li.apply else "save"
+    if li.rc == 0:
+        return CheckRow("last-save", "Last save", "pass", f"{what} succeeded")
+    if li.installed:
+        return CheckRow(
+            "last-save",
+            "Last save",
+            "warn",
+            f"{what}: file installed, apply failed (exit {li.rc})",
+            "ntpd-rs kept its previous config. Fix the file and apply again, or restore a backup.",
+        )
+    return CheckRow(
+        "last-save",
+        "Last save",
+        "info",
+        f"{what} refused (exit {li.rc}); nothing was changed",
     )
 
 
