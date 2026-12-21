@@ -74,3 +74,8 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] tests, docs
 - [ ] PR (base `fix/boundary-hardening`)
 - [ ] NTS script PR #17 merged and deployed before relying on the extras (all are optional)
+
+## G. Add per list (plan.md section 17)
+- [x] `a` on a setting row: notice, no dialog
+- [x] placeholder row keeps empty lists addable
+- [x] tests

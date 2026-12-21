@@ -258,3 +258,9 @@ used only when `--status` lists them in `features`.
 | Missing env file | Read as empty with hash `none`; the first save creates it (`--expect-sha none`) |
 | Unknown variables | Names with this program's prefixes that it does not read are listed as warnings (typos like `CONFIG_EDITS`) |
 | Script extras | `--lock-wait LOCK_WAIT` on install (default 60); Check rows for `env.legacy` and `last_install` |
+
+## 17. Add is bound to the highlighted list (branch `feat/improvements`)
+`a` adds to the list of the highlighted row (server, pool, exempt). On a setting row it only
+notifies and opens no dialog (it used to fall back to adding a server). An empty list shows a
+placeholder row (`new:NAME`, "none; press a to add") so it stays addable; edit/delete/move/toggle
+ignore it.

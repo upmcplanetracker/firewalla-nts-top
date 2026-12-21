@@ -45,6 +45,7 @@ ARRAY_TITLE = {
     "NTPD_RS_NTS_POOLS": "pool",
     "NTPD_RS_INTERCEPT_EXEMPT": "exempt",
 }
+EMPTY_LIST = "(none; press a to add)"
 ARRAY_HINT = {
     "NTPD_RS_NTS_SERVERS": "host[:pinned-ip]   e.g. time.cloudflare.com:162.159.200.1",
     "NTPD_RS_NTS_POOLS": "address[:count[:srv|nosrv]]   e.g. srv.sectime.org.",
@@ -663,6 +664,8 @@ class NtsTopApp(App[None]):
                 for i, item in enumerate(doc.items(name)):
                     state = "enabled" if item.enabled else "disabled"
                     rows.append((f"arr:{name}:{i}", ARRAY_TITLE[name], item.text, state))
+                if not doc.items(name):  # keeps an empty list addable: "a" needs a row of its list
+                    rows.append((f"new:{name}", ARRAY_TITLE[name], EMPTY_LIST, "empty"))
             for name in SCALARS:
                 rows.append(
                     (
@@ -695,7 +698,9 @@ class NtsTopApp(App[None]):
         keep = table.cursor_row
         table.clear()
         for key, kind, entry, state in self._config_rows():
-            style = "dim strike" if state == "disabled" else ""
+            style = (
+                "dim strike" if state == "disabled" else "dim italic" if state == "empty" else ""
+            )
             table.add_row(Text(kind), Text(entry, style=style), Text(state), key=key)
         if table.row_count:
             table.move_cursor(row=min(keep, table.row_count - 1))
@@ -889,6 +894,8 @@ class NtsTopApp(App[None]):
         parts = key.split(":")
         if parts[0] == "arr":
             return "arr", parts[1], int(parts[2])
+        if parts[0] == "new":  # placeholder of an empty list: addable, nothing to edit
+            return "arr", parts[1], None
         if parts[0] == "sc":
             return "sc", parts[1], None
         return None
@@ -915,12 +922,19 @@ class NtsTopApp(App[None]):
         self.refresh_bindings()  # shows or hides "Review+save"
 
     def action_cfg_add(self) -> None:
-        """Add an entry to the list of the highlighted row (servers by default)."""
+        """Add an entry to the list of the highlighted row; settings rows have no list."""
         doc = self._need_doc()
         if doc is None:
             return
         sel = self._selected()
-        name = sel[1] if sel and sel[0] == "arr" else "NTPD_RS_NTS_SERVERS"
+        if sel is None or sel[0] != "arr":
+            self.notify(
+                "Can't add here. Highlight a server, pool or exempt row to add to that list.",
+                severity="warning",
+                timeout=3,
+            )
+            return
+        name = sel[1]
 
         def check(text: str) -> str:
             return fields.normalize_entry(name, text)
