@@ -341,3 +341,22 @@ async def test_palette_has_no_screenshot_quit_or_keys(fake_fw: FakeFw) -> None:
         await pilot.press("f1")
         await pilot.pause()
         assert not app.screen.query("HelpPanel")
+
+
+async def test_top_right_links(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 45)):
+        links = app.query_one("#links", Static)
+        assert links.display
+        plain = text_of(app, "#links")
+        assert "GitHub" in plain
+        assert "Statime" in plain
+        urls = {sp.style.link for sp in links.render().spans if hasattr(sp.style, "link")}
+        assert "https://trifectatech.org/projects/statime/" in urls
+        assert "https://github.com/upmcplanetracker/firewalla-nts-top" in urls
+        right = links.region.x + links.region.width
+        assert right == app.size.width  # flush with the right edge
+        assert not app.screen.show_vertical_scrollbar  # nothing overflows the screen
+    app2 = app_for(fake_fw)
+    async with app2.run_test(size=(50, 45)):
+        assert not app2.query_one("#links", Static).display
