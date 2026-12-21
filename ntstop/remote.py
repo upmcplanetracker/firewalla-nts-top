@@ -10,6 +10,7 @@ exact same command strings locally.
 
 from __future__ import annotations
 
+import contextlib
 import queue
 import subprocess
 import threading
@@ -185,29 +186,38 @@ class Remote:
         return proc.returncode, out, stderr
 
     def stream(
-        self, cmd: str, timeout: float, on_line: Callable[[str, bool], None]
+        self,
+        cmd: str,
+        timeout: float,
+        on_line: Callable[[str, bool], None],
+        *,
+        data: bytes | None = None,
     ) -> tuple[int, str]:
         """Run ``cmd``; call ``on_line(line, is_stderr)`` for each output line as it arrives, on
-        the calling thread. Returns ``(exit code, stderr tail)``; the process is killed after
-        ``timeout`` seconds (then :class:`RemoteError` ``timeout``)."""
+        the calling thread. ``data`` goes to stdin. Returns ``(exit code, stderr tail)``; the
+        process is killed after ``timeout`` seconds (then :class:`RemoteError` ``timeout``)."""
         try:
             proc = subprocess.Popen(
                 [*self.prefix, cmd],
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if data else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
-                errors="replace",
-                bufsize=1,
             )
         except OSError as exc:
             raise RemoteError("exec", exc.strerror or str(exc)) from exc
         lines: queue.Queue[tuple[str, bool] | None] = queue.Queue()
 
-        def pump(pipe: IO[str], is_err: bool) -> None:
+        def pump(pipe: IO[bytes], is_err: bool) -> None:
             for raw in pipe:
-                lines.put((raw.rstrip("\n"), is_err))
+                lines.put((raw.decode("utf-8", "replace").rstrip("\r\n"), is_err))
             lines.put(None)
+
+        def feed(pipe: IO[bytes], payload: bytes) -> None:
+            # A thread, so a large payload cannot deadlock against unread output.
+            with contextlib.suppress(OSError):
+                pipe.write(payload)
+            with contextlib.suppress(OSError):
+                pipe.close()
 
         assert proc.stdout is not None
         assert proc.stderr is not None
@@ -217,31 +227,54 @@ class Remote:
         ]
         for t in threads:
             t.start()
-        deadline = time.monotonic() + timeout
-        open_pipes = len(threads)
-        err_tail: list[str] = []
-        count = 0
-        while open_pipes:
-            left = deadline - time.monotonic()
-            if left <= 0:
+        if data:
+            assert proc.stdin is not None
+            threading.Thread(target=feed, args=(proc.stdin, data), daemon=True).start()
+        try:
+            err_tail = _drain(lines, len(threads), time.monotonic() + timeout, timeout, on_line)
+            try:
+                rc = proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired as exc:  # pipes closed, process still running
+                raise RemoteError("timeout", f"command exceeded {timeout:.0f}s") from exc
+        finally:
+            # Any exit path (timeout, an exception in on_line, the app shutting down) must not
+            # leave a local ssh process behind.
+            if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-                raise RemoteError("timeout", f"command exceeded {timeout:.0f}s")
-            try:
-                item = lines.get(timeout=min(left, 0.5))
-            except queue.Empty:
-                continue
-            if item is None:
-                open_pipes -= 1
-                continue
-            line, is_err = item
-            count += 1
-            if count > 20000:  # a runaway command must not fill the screen log
-                continue
-            if is_err:
-                err_tail = [*err_tail[-9:], line]
-            on_line(line, is_err)
-        rc = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
         if rc == 255 and self._is_ssh():
             raise RemoteError(_classify("\n".join(err_tail)), err_tail[-1] if err_tail else "ssh")
         return rc, "\n".join(err_tail)
+
+
+def _drain(
+    lines: queue.Queue[tuple[str, bool] | None],
+    open_pipes: int,
+    deadline: float,
+    timeout: float,
+    on_line: Callable[[str, bool], None],
+) -> list[str]:
+    """Hand queued lines to ``on_line`` until every pipe has closed; return the stderr tail.
+
+    Raises :class:`RemoteError` ``timeout`` at ``deadline`` (monotonic)."""
+    err_tail: list[str] = []
+    count = 0
+    while open_pipes:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise RemoteError("timeout", f"command exceeded {timeout:.0f}s")
+        try:
+            item = lines.get(timeout=min(left, 0.5))
+        except queue.Empty:
+            continue
+        if item is None:
+            open_pipes -= 1
+            continue
+        line, is_err = item
+        count += 1
+        if count > 20000:  # a runaway command must not fill the screen log
+            continue
+        if is_err:
+            err_tail = [*err_tail[-9:], line]
+        on_line(line, is_err)
+    return err_tail

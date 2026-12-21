@@ -43,9 +43,14 @@ case "$mode" in
     if grep -q BADVALUE "$env"; then
       echo '{"api":1,"ok":false,"errors":["Malformed entry"],"warnings":["w1"],"config":null}'
     else
-      echo '{"api":1,"ok":true,"errors":[],"warnings":[],"config":{"servers":[{"entry":"a.example.org"}]}}'
+      cfg="$(bash -c 'source "$1" >/dev/null 2>&1
+        j() { local s="" e; for e in "$@"; do s+="${s:+,}{\"entry\":\"$e\"}"; done; printf "[%s]" "$s"; }
+        printf "{\"servers\":%s,\"pools\":%s,\"exempt\":%s}" "$(j "${NTPD_RS_NTS_SERVERS[@]}")" \
+          "$(j "${NTPD_RS_NTS_POOLS[@]}")" "$(j "${NTPD_RS_INTERCEPT_EXEMPT[@]}")"' _ "$env")"
+      echo "{\"api\":1,\"ok\":true,\"errors\":[],\"warnings\":[],\"config\":$cfg}"
     fi ;;
   install)
+    [ -f "$FAKE_DIR/install-delay" ] && sleep "$(cat "$FAKE_DIR/install-delay")"
     live="$FAKE_ENV"; cur=none
     [ -f "$live" ] && cur="$(sha256sum < "$live" | cut -d' ' -f1)"
     if [ "$cur" != "$sha" ]; then echo "[x] ERROR: changed since it was read" >&2; exit 1; fi

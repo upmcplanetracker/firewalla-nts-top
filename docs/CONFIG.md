@@ -25,7 +25,7 @@ its value. `ntstop check-config` prints the effective settings.
 | `LAN_NTP_CTL` | `ntp-ctl` | Command run there as `<LAN_NTP_CTL> status` |
 | `CONFIG_EDIT` | `off` | Allow editing in the terminal UI |
 | `CONFIG_EDIT_WEB` | `off` | Also allow editing in the browser (needs `CONFIG_EDIT=on`) |
-| `APPLY_TIMEOUT` | `300` | Seconds for save/apply/verify runs |
+| `APPLY_TIMEOUT` | `1200` | Seconds nts-top watches a save/apply/verify run. A save keeps running on the Firewalla after that (or after the page closes); the script itself may wait up to 15 min for its lock |
 | `ENV_BACKUPS_SHOWN` | `10` | Backups listed for restore |
 | `WEB_ENABLED` | `false` (`true` in the image) | Serve the UI over HTTP (`ntstop web`) |
 | `WEB_BIND` | `localhost:8084` (`*:8084` in the image) | `host:port`; `*` = IPv4 and IPv6 |

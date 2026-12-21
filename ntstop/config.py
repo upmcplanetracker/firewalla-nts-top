@@ -307,7 +307,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         offset_warn_ms=e.float_("OFFSET_WARN_MS", 5.0, 0.1, 1000.0),
         config_edit=e.bool_("CONFIG_EDIT", False),
         config_edit_web=e.bool_("CONFIG_EDIT_WEB", False),
-        apply_timeout=e.int_("APPLY_TIMEOUT", 300, 30, 1800),
+        apply_timeout=e.int_("APPLY_TIMEOUT", 1200, 30, 1800),
         env_backups_shown=e.int_("ENV_BACKUPS_SHOWN", 10, 1, 50),
         web_enabled=web_enabled,
         web_bind=bind,

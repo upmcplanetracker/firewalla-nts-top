@@ -77,3 +77,7 @@ def test_focus_script_injected() -> None:
     assert "xterm-helper-textarea" in html
     assert "100dvh" in html
     assert html.endswith("</body></html>")
+
+
+def test_healthcheck_deadline_is_below_the_container_timeout() -> None:
+    assert cli.HEALTH_DEADLINE < 30

@@ -160,6 +160,11 @@ async def test_delete_move_toggle_discard(fake_fw: FakeFw) -> None:
         await pilot.press("y")
         assert first not in doc.enabled("NTPD_RS_NTS_SERVERS")
         await pilot.press("u")
+        assert isinstance(app.screen, ConfirmModal)  # dirty: asks first
+        await pilot.press("n")
+        assert app.doc is doc
+        assert doc.dirty
+        await pilot.press("u", "y")
         await settle(pilot, lambda: app.doc is not None and not app.doc.dirty)
         assert app.doc is not doc
         assert app.doc.enabled("NTPD_RS_NTS_SERVERS")[0] == first
@@ -360,3 +365,126 @@ async def test_top_right_links(fake_fw: FakeFw) -> None:
     app2 = app_for(fake_fw)
     async with app2.run_test(size=(50, 45)):
         assert not app2.query_one("#links", Static).display
+
+
+# ---------------------------------------------------------------- boundary hardening
+
+
+async def test_lost_connection_never_kills_the_app(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await settle(pilot, lambda: app.ntp is not None and app.setup is not None)
+        fake_fw.fw.remote.prefix = ["/nonexistent/ssh"]
+        await pilot.press("r")
+        await settle(pilot, lambda: isinstance(app.screen, RunModal) and app.screen.finished)
+        assert app.is_running
+        assert "SSH" in app.ntp_error
+        await pilot.press("escape")
+        await pilot.press("v")
+        await settle(pilot, lambda: isinstance(app.screen, RunModal) and app.screen.finished)
+        await pilot.press("escape")
+        await pilot.press("3")
+        await settle(pilot, lambda: bool(app.env_error))
+        assert app.is_running
+        assert not app._busy_refresh
+
+
+async def test_lost_connection_during_validate_keeps_edits(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        await pilot.press("space")
+        fake_fw.fw.remote.prefix = ["/nonexistent/ssh"]
+        await pilot.press("W")
+        await settle(pilot, lambda: isinstance(app.screen, TextModal))
+        assert app.is_running
+        assert app.doc is not None
+        assert app.doc.dirty
+        assert not app._busy_save
+
+
+async def test_conflict_keeps_the_users_edits(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        await pilot.press("space")
+        edited = app.doc.text if app.doc else ""
+        fake_fw.env_path.write_text(fake_fw.env_path.read_text() + "# someone else\n")
+        await pilot.press("W")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        await pilot.press("y")
+        await settle(pilot, lambda: isinstance(app.screen, RunModal) and app.screen.finished)
+        await pilot.press("escape")
+        await settle(pilot, lambda: "changed on the Firewalla" in app.env_error)
+        assert app.doc is not None
+        assert app.doc.text == edited  # was silently thrown away before
+
+
+async def test_save_lost_mid_apply_keeps_edits_and_says_so(fake_fw: FakeFw) -> None:
+    (fake_fw.dir / "install-delay").write_text("3")
+    object.__setattr__(fake_fw.cfg, "apply_timeout", 1)
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        await pilot.press("space")
+        await pilot.press("S")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        await pilot.press("y")
+        await settle(pilot, lambda: isinstance(app.screen, RunModal) and app.screen.finished)
+        state = str(app.screen.query_one("#run-state", Static).render())
+        assert "may still be running" in state
+        await pilot.press("escape")
+        await settle(pilot, lambda: "Lost contact" in app.env_error)
+        assert app.doc is not None
+        assert app.doc.dirty
+
+
+async def test_edit_during_validation_is_not_installed(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        doc = app.doc
+        assert doc is not None
+        doc.set_enabled("NTPD_RS_NTS_SERVERS", 0, False)
+        checked = doc.text
+        result = fake_fw.fw.validate(checked)
+        doc.set_enabled("NTPD_RS_NTS_SERVERS", 1, False)  # edited while validating
+        before = fake_fw.env_path.read_text()
+        app._validated(checked, result, "", "apply")
+        await pilot.pause(0.1)
+        assert not isinstance(app.screen, ConfirmModal)
+        assert fake_fw.env_path.read_text() == before
+
+
+async def test_a_layout_the_script_reads_differently_is_refused(fake_fw: FakeFw) -> None:
+    sneaky = "eval 'NTPD_RS_NTS_'\"SERVERS=(evil.example.org)\"\n"
+    fake_fw.env_path.write_text(fake_fw.env_path.read_text() + sneaky)
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        before = fake_fw.env_path.read_text()
+        await pilot.press("space")
+        await pilot.press("W")
+        await settle(pilot, lambda: isinstance(app.screen, TextModal))
+        assert "differently" in str(app.screen.query_one(".body Static", Static).render())
+        assert fake_fw.env_path.read_text() == before
+
+
+async def test_backup_listing_failure_does_not_block_editing(
+    fake_fw: FakeFw, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom() -> list[object]:
+        raise RuntimeError("find exploded")
+
+    monkeypatch.setattr(fake_fw.fw, "backups", boom)
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        assert app.backups == []
+        assert not app.env_error

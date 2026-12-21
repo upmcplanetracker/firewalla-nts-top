@@ -229,3 +229,30 @@ def test_diff_and_reset() -> None:
     doc.reset()
     assert not doc.dirty
     assert doc.text == REAL
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'NTPD_RS_NTS_SERVERS[6]="hidden.example.org"',
+        'readonly NTPD_RS_NTS_SERVERS=("a.example.org")',
+        "unset NTPD_RS_NTS_POOLS",
+        'typeset NTPD_RS_VERSION="1.8.0"',
+        'NTPD_RS_OTHER="$NTPD_RS_VERSION"',
+    ],
+)
+def test_lines_bash_sees_but_the_editor_does_not_make_it_read_only(line: str) -> None:
+    doc = EnvDoc(REAL + line + "\n")
+    assert not doc.editable
+    assert "does not understand" in doc.problems[0]
+    with pytest.raises(EnvEditError):
+        doc.add(SERVERS, "new.example.org")
+
+
+def test_byte_order_mark_makes_it_read_only() -> None:
+    assert not EnvDoc("\ufeff" + REAL).editable
+
+
+def test_mentions_in_comments_and_untracked_names_are_fine() -> None:
+    doc = EnvDoc(REAL + "# NTPD_RS_NTS_SERVERS is the list above\nNTPD_RS_FUTURE_KNOB=1\n")
+    assert doc.editable, doc.problems

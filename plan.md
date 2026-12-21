@@ -122,7 +122,7 @@ columns, wrap long names).
 `FW_HOST`, `FW_PORT`, `FW_USER`, `FW_NAME`, `FW_SSH_KEY`, `FW_KNOWN_HOSTS`, `TZ`,
 `NTS_SCRIPT`, `NTS_ENV_FILE`, `NTP_CTL_CONFIG` (`/etc/ntpd-rs/ntp.toml`),
 `POLL_SECONDS` (60, min 10), `SETUP_POLL_MINUTES` (5), `SSH_CONNECT_TIMEOUT`, `OFFSET_WARN_MS` (5),
-`CONFIG_EDIT` (off), `CONFIG_EDIT_WEB` (off), `APPLY_TIMEOUT` (300), `ENV_BACKUPS_SHOWN` (10),
+`CONFIG_EDIT` (off), `CONFIG_EDIT_WEB` (off), `APPLY_TIMEOUT` (1200), `ENV_BACKUPS_SHOWN` (10),
 `WEB_ENABLED`, `WEB_BIND` (default port 8084), `WEB_PUBLIC_URL`, `LOG_LEVEL`.
 
 Web edits are a bigger deal than blocktop's: a page with no login that can rewrite the router's
@@ -216,3 +216,28 @@ Decided Dec 20 2026: manual, one host at a time, no polling, no editing.
 - View 4: table of hosts; Enter/`l` runs `<LAN_NTP_CTL> status` over ssh in a streaming dialog.
   Own ssh argv (`lan_prefix`): key only, strict host key, no ControlMaster, no forwarding.
 - Target side: `authorized_keys` line `restrict,command="ntp-ctl status" ...` (docs/LAN.md).
+
+## 15. Boundary hardening (Dec 20 2026, branch `fix/boundary-hardening`)
+
+Audit of every external boundary (SSH/remote output, env file I/O, cache file, timestamps,
+environment, container restarts). Fixes, by failure class:
+
+| # | Boundary | Failure today | Fix |
+|---|---|---|---|
+| 1 | SSH errors | `RemoteError` is not an `FwError`; refresh, Config load, verify, validate and save workers catch only `FwError`, so a dropped SSH connection kills the app (Textual exits on a worker exception) and can leave `_busy_*` stuck | `Firewalla` converts `RemoteError` to `FwError(kind)`; every worker catches `Exception` and always clears its busy flag |
+| 2 | Interrupted save | Closing the tab, a container restart/auto-update or `APPLY_TIMEOUT` kills ssh; the root script then dies on SIGPIPE at its next log line, possibly between install and apply | install runs detached on the Firewalla (`setsid`, output to a file, `tail --pid` streams it); losing the connection only stops the watching. Result reports `lost` instead of failure |
+| 3 | Save outcome | After any failed or unknown install the UI drops the edited document (`_after_install` always sets `doc=None`): a CAS conflict or lost connection silently discards the user's edits | Reconcile after every install by re-reading the live file: live == edited text -> saved; live == base -> not saved, edits kept; else conflict, edits kept and shown |
+| 4 | Edit during validate | Validation runs without a modal; edits made meanwhile are shown in the review diff but the older snapshot is installed, then the newer edits are dropped | Abort when the document changed during validation; the diff is built from the snapshot that will be installed |
+| 5 | Stage transfer | The stage copy is never checked; plan section 4 promised a validated-parse comparison that the code does not do | Stage is written and its sha256 checked in the same remote call; install refuses a stage whose hash differs; validated arrays must equal the document's enabled entries |
+| 6 | Env layouts | Indexed (`NAME[3]=`), `readonly`/`local`/`typeset`/`unset` lines and a UTF-8 BOM are invisible to the editor, so a save can drop entries bash sees | Any unrecognised non-comment line naming a tracked variable makes the document read-only |
+| 7 | Clock skew | Skew = integer `date +%s` vs the time the answer *arrived*; a cached answer (healthcheck fills it every 60 s) is compared with a later local time, so skew is off by the cache age (false WARN) | Remote `date +%s.%N` before and after `ntp-ctl`; skew = remote midpoint - local midpoint; the cache stores the local timestamps |
+| 8 | Cache freshness | Freshness uses wall-clock mtime: a host clock stepped back serves a stale answer until it catches up; tmp file name is per-process, so two threads can interleave writes | Freshness by `CLOCK_MONOTONIC` stored in the entry (shared by every process of one boot); `mkstemp` tmp files |
+| 9 | Remote noise | A login script printing to stdout breaks `--status --json` parsing and the skew header | JSON: whole output, else the last line that parses as an object; header: the line right before `##NTP` |
+| 10 | Stream edge cases | `proc.wait` timeout after both pipes close raises an uncaught `TimeoutExpired`; an exception in `on_line` leaves ssh running | `stream` kills and reaps the child on every exit path |
+| 11 | Destructive keys | `u` discards edits with no prompt; restoring a backup silently drops unsaved edits | Confirm when dirty |
+| 12 | Backup list | One failing `find` makes the whole Config tab fail to load | Backups are best effort |
+| 13 | Healthcheck | `ntp-ctl status` may take ~30 s worst case, equal to the health timeout | Healthcheck uses a 25 s deadline |
+| 14 | Leftovers | Interrupted runs leave stage files in the Firewalla's config dir and run logs in `/tmp` | Remove ours older than an hour/day on the next run; read the env file with a size cap (`head -c`) |
+
+Out of scope here (NTS script repo): persist the last `--install-env` result for clients that
+reconnect; a `--no-wait` lock option.
