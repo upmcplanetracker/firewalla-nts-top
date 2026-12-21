@@ -6,10 +6,13 @@ import asyncio
 from collections.abc import Callable
 
 import pytest
+from rich.text import Text
+from textual.coordinate import Coordinate
 from textual.widgets import DataTable, Static
 
 from ntstop.ui.app import NtsTopApp
-from ntstop.ui.modals import ConfirmModal, InputModal, RunModal, TextModal
+from ntstop.ui.modals import ConfirmModal, InputModal, ReviewModal, RunModal, TextModal
+from ntstop.ui.widgets import KeyBar, flow
 from tests.conftest import FakeFw
 
 
@@ -179,3 +182,148 @@ async def test_help(fake_fw: FakeFw, key: str) -> None:
         assert isinstance(app.screen, TextModal)
         await pilot.press("escape")
         await asyncio.sleep(0)
+
+
+async def test_refresh_opens_log_and_locks_keys(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await settle(pilot, lambda: app.ntp is not None and app.setup is not None)
+        await pilot.press("r")
+        assert isinstance(app.screen, RunModal)
+        modal = app.screen
+        await pilot.press("r", "p", "3", "v")  # all ignored while the dialog is open
+        assert not app.paused
+        assert app.view == "status"
+        assert not app._busy_refresh or not modal.finished
+        await settle(pilot, lambda: modal.finished)
+        assert not app._busy_refresh
+        await settle(pilot, lambda: not isinstance(app.screen, RunModal))  # auto-closes on success
+
+
+async def test_pause_lights_the_bar_until_resumed(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 45)) as pilot:
+        bar = app.query_one(KeyBar)
+        assert not bar.has_class("lit")
+        await pilot.press("p")
+        assert bar.has_class("lit")
+        await pilot.press("p")
+        assert not bar.has_class("lit")
+
+
+async def test_bar_flashes_on_a_key_then_clears(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 45)) as pilot:
+        bar = app.query_one(KeyBar)
+        assert not bar.has_class("flash")
+        await pilot.press("2")
+        assert bar.has_class("flash")
+        await settle(pilot, lambda: not bar.has_class("flash"))
+
+
+@pytest.mark.parametrize(("down", "up"), [("]", "["), ("J", "K"), ("shift+down", "shift+up")])
+async def test_move_keys(fake_fw: FakeFw, down: str, up: str) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        doc = app.doc
+        assert doc is not None
+        first = doc.enabled("NTPD_RS_NTS_SERVERS")[0]
+        await pilot.press(down)
+        assert doc.enabled("NTPD_RS_NTS_SERVERS")[1] == first
+        await pilot.press(up)
+        assert doc.enabled("NTPD_RS_NTS_SERVERS")[0] == first
+
+
+async def test_unsaved_banner_and_review_save(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        assert "UNSAVED" not in text_of(app, "#head")
+        before = fake_fw.env_path.read_text()
+        await pilot.press("space")
+        assert "UNSAVED CHANGES" in text_of(app, "#head")
+        await pilot.press("1")  # the warning and the key survive a view change
+        assert "UNSAVED CHANGES" in text_of(app, "#head")
+        await pilot.press("s")
+        await settle(pilot, lambda: isinstance(app.screen, ReviewModal))
+        await pilot.press("w")  # save only
+        await settle(pilot, lambda: isinstance(app.screen, RunModal) and app.screen.finished)
+        await pilot.press("escape")
+        assert fake_fw.env_path.read_text() != before
+        assert not any("--apply" in c for c in fake_fw.calls())
+        await settle(pilot, lambda: app.doc is not None and not app.doc.dirty)
+        assert "UNSAVED" not in text_of(app, "#head")
+
+
+async def test_review_can_be_cancelled(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        before = fake_fw.env_path.read_text()
+        await pilot.press("space", "s")
+        await settle(pilot, lambda: isinstance(app.screen, ReviewModal))
+        await pilot.press("escape")
+        assert not isinstance(app.screen, ReviewModal)
+        assert fake_fw.env_path.read_text() == before
+        assert app.doc is not None
+        assert app.doc.dirty
+
+
+async def test_quit_asks_when_dirty(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await pilot.press("3")
+        await settle(pilot, lambda: app.doc is not None)
+        await pilot.press("space", "q")
+        assert isinstance(app.screen, ConfirmModal)
+        await pilot.press("n")
+        assert app.is_running
+
+
+async def test_bars_wrap_between_items_when_narrow(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(50, 45)) as pilot:
+        await settle(pilot, lambda: app.ntp is not None)
+        for sel in ("#head", "#keys"):
+            lines = text_of(app, sel).splitlines()
+            assert len(lines) > 1
+            assert all(len(ln) <= 48 for ln in lines)
+        keys = text_of(app, "#keys")
+        assert "Refresh" in keys  # no item was cut in half
+
+
+def test_flow_never_splits_a_segment() -> None:
+    segs = [Text("alpha beta"), Text("gamma"), Text("delta epsilon")]
+    out = flow(segs, 16, sep="  ").plain.splitlines()
+    assert out == ["alpha beta", "gamma", "delta epsilon"]
+    assert flow(segs, 40, sep="  ").plain == "alpha beta  gamma  delta epsilon"
+
+
+async def test_ipv6_listener_and_source_addresses_are_shown(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await settle(pilot, lambda: app.ntp is not None)
+        srv = app.query_one("#servers", DataTable)
+        cells = [str(srv.get_cell_at(Coordinate(r, 0))) for r in range(srv.row_count)]
+        assert "192.168.1.1:123" in cells
+        assert "[fd12:3456:789a::1]:123" in cells  # brackets must not be eaten as markup
+
+
+async def test_bad_source_marks_the_cause_in_red(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 45)) as pilot:
+        await settle(pilot, lambda: app.ntp is not None)
+        assert app.ntp is not None
+        src = app.ntp.sources[0]
+        object.__setattr__(src, "missing_polls", 5)
+        object.__setattr__(src, "cookies", (0, 8))
+        app._draw_status()
+        t = app.query_one("#sources", DataTable)
+        miss, cookies = t.get_cell_at(Coordinate(0, 7)), t.get_cell_at(Coordinate(0, 8))
+        assert "red" in str(miss.style)
+        assert "red" in str(cookies.style)
+        assert "red" in str(t.get_cell_at(Coordinate(0, 0)).style)
