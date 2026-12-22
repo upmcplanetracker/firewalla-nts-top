@@ -264,3 +264,18 @@ used only when `--status` lists them in `features`.
 notifies and opens no dialog (it used to fall back to adding a server). An empty list shows a
 placeholder row (`new:NAME`, "none; press a to add") so it stays addable; edit/delete/move/toggle
 ignore it.
+
+## 18. Second boundary audit (Dec 22 2026, branch `fix/boundary-hardening-2`)
+
+| # | Boundary | Failure today | Fix |
+|---|---|---|---|
+| 1 | Env file load over a slow link | Two loads can be in flight (leave and reopen Config while loading). The second answer replaces the document, and edits made after the first are gone without a word | Loads carry a generation; only the newest is accepted |
+| 2 | Failed env file load | One SSH failure at the first load locks the Config tab until restart: reopening the tab skips loading while an error is set, and `u` does nothing without a document | Reopening the tab or `u` tries again |
+| 3 | Failed polls | Check keeps the rows of the last good answer, so "Synchronized PASS" stays up while ntpd-rs is down or SSH fails; the error itself is not listed. Same for the script's `--status`, also in `/status.json` | A FAIL row says the data is old and why |
+| 4 | `/status.json` with the Firewalla unreachable | Failures aren't cached and requests are serialized, so each monitor retry queues another call of up to 30 s and the backlog grows | A failed answer is shared for 15 s |
+| 5 | Setup poll failure | One lost connection shows as a failure for `SETUP_POLL_MINUTES` | Retry after 60 s |
+| 6 | Run dialog | A line that arrives before the dialog is mounted raises in the worker, which ends the app | Lines are kept until it is mounted |
+| 7 | `NTS_ENV_FILE` with another name | Backups are matched against a fixed `ntpd-rs.env.bak-*`: none are ever listed | Pattern built from the configured name |
+| 8 | `last_install` | `rc` 0 without `installed` (script disabled while it waited for the lock) reads as "succeeded" | Needs `installed` too |
+| 9 | Shipped Python | The image runs Python 3.15, CI tests 3.13; a base image bump is first exercised by a release | CI takes the version from the Dockerfile |
+| 10 | `.env.example` | `APPLY_TIMEOUT=300` contradicts the default (1200) and is shorter than the script's lock wait: watching stops early | Commented out, default shown |

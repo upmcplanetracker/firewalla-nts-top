@@ -31,9 +31,13 @@ def build(
     *,
     offset_warn_ms: float = 5.0,
     prev_nak: int | None = None,
+    ntp_error: str = "",
     setup_error: str = "",
 ) -> list[CheckRow]:
-    """All Check rows for the latest measurements (either side may be missing)."""
+    """All Check rows for the latest measurements (either side may be missing).
+
+    ``ntp_error`` / ``setup_error`` say why the latest call failed. With an older answer still at
+    hand its rows are shown, but a FAIL row says they are old."""
     rows: list[CheckRow] = []
     add = rows.append
 
@@ -50,15 +54,26 @@ def build(
             )
         )
     else:
-        add(
-            CheckRow(
-                "script",
-                "NTS script interface",
-                "pass" if setup.api == SUPPORTED_API else "warn",
-                f"API {setup.api}",
-                "" if setup.api == SUPPORTED_API else "Update nts-top or the script.",
+        if setup_error:
+            add(
+                CheckRow(
+                    "script",
+                    "NTS script interface",
+                    "fail",
+                    f"last call failed: {setup_error}",
+                    "The setup rows below are from the last call that worked.",
+                )
             )
-        )
+        else:
+            add(
+                CheckRow(
+                    "script",
+                    "NTS script interface",
+                    "pass" if setup.api == SUPPORTED_API else "warn",
+                    f"API {setup.api}",
+                    "" if setup.api == SUPPORTED_API else "Update nts-top or the script.",
+                )
+            )
         add(_daemon(setup))
         add(_version(setup))
         add(_env(setup))
@@ -81,8 +96,19 @@ def build(
 
     # ---- time (needs ntp-ctl status)
     if ntp is None:
-        add(CheckRow("sync", "Synchronized", "fail", "no status from ntp-ctl", ""))
+        add(CheckRow("sync", "Synchronized", "fail", ntp_error or "no status from ntp-ctl", ""))
     else:
+        if ntp_error:
+            add(
+                CheckRow(
+                    "stale",
+                    "Time status is current",
+                    "fail",
+                    f"last call failed: {ntp_error}",
+                    "The time rows below are from the last call that worked. ntpd-rs may be down "
+                    "(see 'ntpd-rs running') or the Firewalla unreachable.",
+                )
+            )
         add(_synced(ntp))
         add(_sources(ntp))
         add(_nts(ntp))
@@ -171,7 +197,7 @@ def _last_install(s: SetupStatus) -> CheckRow:
     li = s.last_install
     assert li is not None
     what = "save and apply" if li.apply else "save"
-    if li.rc == 0:
+    if li.rc == 0 and li.installed:
         return CheckRow("last-save", "Last save", "pass", f"{what} succeeded")
     if li.installed:
         return CheckRow(
