@@ -45,7 +45,6 @@ MAX_JSON = 1024 * 1024
 MAX_ENV = 256 * 1024
 CACHE_TTL = 15.0
 CACHE_VERSION = 2
-BACKUP_RE = re.compile(r"^ntpd-rs\.env\.bak-[0-9]{8}-[0-9]{6}(-[0-9]+)?$")
 STAGE_PREFIX = ".ntstop-stage."
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 # Remote clock before and after ntp-ctl: the midpoint is compared with the local midpoint.
@@ -200,6 +199,9 @@ class Firewalla:
         self.remote = remote if remote is not None else Remote(cfg)
         self.backend: Backend = NtpdRs()
         self.features: frozenset[str] = frozenset()  # script extras, from --status
+        # The script names backups after the env file.
+        name = re.escape(os.path.basename(cfg.nts_env_file))
+        self._backup_re = re.compile(rf"{name}\.bak-[0-9]{{8}}-[0-9]{{6}}(-[0-9]+)?")
 
     # ------------------------------------------------------------------ helpers
 
@@ -380,7 +382,7 @@ class Firewalla:
 
     def read_backup(self, backup: Backup) -> str:
         """The content of a backup (for the diff before a restore)."""
-        if not BACKUP_RE.fullmatch(backup.name):
+        if not self._backup_re.fullmatch(backup.name):
             raise FwError("not a backup file")
         text = self._read_text(backup.path)
         if text is None:
@@ -401,7 +403,7 @@ class Firewalla:
         found: list[Backup] = []
         for line in out.splitlines():
             parts = line.split(" ", 2)
-            if len(parts) != 3 or not BACKUP_RE.fullmatch(parts[2]):
+            if len(parts) != 3 or not self._backup_re.fullmatch(parts[2]):
                 continue
             try:
                 found.append(

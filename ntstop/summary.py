@@ -18,8 +18,10 @@ from aiohttp import web
 
 from ntstop import __version__, checks
 from ntstop.config import Config
-from ntstop.fw import Firewalla, FwError
+from ntstop.fw import CACHE_TTL, Firewalla, FwError
 from ntstop.model import NtpStatus, SetupStatus
+
+SETUP_RETRY = 60.0  # seconds until a failed --status is tried again
 
 
 def health(ntp: NtpStatus) -> tuple[bool, str]:
@@ -42,7 +44,13 @@ def build(
     now: float | None = None,
 ) -> dict[str, Any]:
     """The ``/status.json`` document (pure; ``now`` is the epoch for the timestamp)."""
-    rows = checks.build(ntp, setup, offset_warn_ms=cfg.offset_warn_ms, setup_error=setup_error)
+    rows = checks.build(
+        ntp,
+        setup,
+        offset_warn_ms=cfg.offset_warn_ms,
+        ntp_error=ntp_error,
+        setup_error=setup_error,
+    )
     counts = {level: sum(r.level == level for r in rows) for level in ("pass", "warn", "fail")}
     doc: dict[str, Any] = {
         "name": cfg.fw_name,
@@ -97,9 +105,14 @@ class StatusService:
         self._setup: SetupStatus | None = None
         self._setup_error = ""
         self._setup_at = float("-inf")  # monotonic
+        self._failed: dict[str, Any] | None = None  # the last document without a time status
+        self._failed_at = float("-inf")  # monotonic
 
     def _setup_status(self) -> tuple[SetupStatus | None, str]:
-        if time.monotonic() - self._setup_at >= self.cfg.setup_poll_minutes * 60:
+        wait = self.cfg.setup_poll_minutes * 60.0
+        if self._setup_error:
+            wait = min(wait, SETUP_RETRY)
+        if time.monotonic() - self._setup_at >= wait:
             try:
                 self._setup, self._setup_error = self.fw.setup_status(), ""
             except FwError as exc:
@@ -108,8 +121,15 @@ class StatusService:
         return self._setup, self._setup_error
 
     def snapshot(self) -> dict[str, Any]:
-        """The current document (blocking: run it off the event loop)."""
+        """The current document (blocking: run it off the event loop).
+
+        A failure is shared for ``CACHE_TTL`` seconds, as good answers are by the ``ntp-ctl``
+        cache: with the Firewalla unreachable each call takes up to 30 s, and monitors that time
+        out and ask again would otherwise queue up behind the lock without end."""
         with self._lock:
+            if self._failed is not None and time.monotonic() - self._failed_at < CACHE_TTL:
+                return self._failed
+            self._failed = None
             ntp: NtpStatus | None = None
             ntp_error = ""
             try:
@@ -117,7 +137,10 @@ class StatusService:
             except FwError as exc:
                 ntp_error = str(exc)
             setup, setup_error = self._setup_status()
-            return build(self.cfg, ntp, setup, ntp_error=ntp_error, setup_error=setup_error)
+            doc = build(self.cfg, ntp, setup, ntp_error=ntp_error, setup_error=setup_error)
+            if ntp is None:
+                self._failed, self._failed_at = doc, time.monotonic()
+            return doc
 
 
 def json_handler(

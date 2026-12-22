@@ -79,3 +79,11 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] `a` on a setting row: notice, no dialog
 - [x] placeholder row keeps empty lists addable
 - [x] tests
+
+## H. Second boundary audit (plan.md section 18, branch `fix/boundary-hardening-2`)
+- [x] ui: load generation; retry a failed load; run dialog buffers early lines; setup retry after 60 s
+- [x] checks, summary: stale answers are FAIL rows; failed `/status.json` answers shared for 15 s
+- [x] fw: backup pattern from `NTS_ENV_FILE`; checks: last save needs `installed`
+- [x] CI on the Dockerfile's Python; `.env.example`
+- [x] tests for each
+- [ ] PR -> `main`

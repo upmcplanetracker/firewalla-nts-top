@@ -23,7 +23,7 @@ from ntstop.config import Config
 from ntstop.envfile import ARRAYS, SCALARS, EnvDoc, EnvEditError
 from ntstop.fw import Firewalla, FwError, InstallResult, validation_mismatch
 from ntstop.lan import LanClient, LanSummary, summarize
-from ntstop.model import Backup, EnvFile, NtpStatus, SetupStatus
+from ntstop.model import Backup, CheckRow, EnvFile, NtpStatus, SetupStatus
 from ntstop.remote import RemoteError
 from ntstop.ui.modals import (
     ConfirmModal,
@@ -58,6 +58,7 @@ LINKS = (
 )
 HISTORY_POINTS = 60  # offsets kept per source (one per new measurement)
 SPARK_WIDTH = 12
+SETUP_RETRY = 60.0  # seconds until a failed --status is tried again
 SPARK = "▁▂▃▄▅▆▇█"
 LINKS_MIN_WIDTH = 70  # below this the links are hidden so they never squeeze the status line
 HELP = """\
@@ -221,6 +222,8 @@ class NtsTopApp(App[None]):
         self.env: EnvFile | None = None
         self.doc: EnvDoc | None = None
         self.env_error = ""
+        self._env_gen = 0  # number of the newest env file load; answers of older ones are ignored
+        self._check_rows: list[CheckRow] = []
         self.backups: list[Backup] = []
 
     # ------------------------------------------------------------------ layout
@@ -374,9 +377,10 @@ class NtsTopApp(App[None]):
             {"status": "#sources", "check": "#checks", "config": "#cfg", "lan": "#lantable"}[view]
         ).focus()
         if view == "config":
-            self._draw_config()
-            if self.can_edit and self.doc is None and not self.env_error:
+            if self.can_edit and self.doc is None:  # also after a failed load: try again
+                self.env_error = ""
                 self._load_env()
+            self._draw_config()
 
     def action_help(self) -> None:
         """Show keys and what each remote call does."""
@@ -509,7 +513,8 @@ class NtsTopApp(App[None]):
         self._busy_setup = False
         if not self.is_running:
             return
-        self._next_setup = time.monotonic() + self.cfg.setup_poll_minutes * 60
+        wait = self.cfg.setup_poll_minutes * 60.0
+        self._next_setup = time.monotonic() + (min(wait, SETUP_RETRY) if error else wait)
         self.setup_error = error
         if result is not None:
             self.setup = result
@@ -628,6 +633,7 @@ class NtsTopApp(App[None]):
             self.setup,
             offset_warn_ms=self.cfg.offset_warn_ms,
             prev_nak=self.prev_nak,
+            ntp_error=self.ntp_error,
             setup_error=self.setup_error,
         )
         self._check_rows = rows
@@ -644,7 +650,7 @@ class NtsTopApp(App[None]):
         self._draw_hint()
 
     def _draw_hint(self) -> None:
-        rows = getattr(self, "_check_rows", [])
+        rows = self._check_rows
         table = self._q("#checks", DataTable)
         idx = table.cursor_row
         hint = rows[idx].hint if 0 <= idx < len(rows) else ""
@@ -710,6 +716,8 @@ class NtsTopApp(App[None]):
             note.append(f"Read-only: set {var}=on to edit. Showing what the script accepted.")
         elif self.env_error:
             note.append(self.env_error, style="bold red")
+            if self.doc is None:
+                note.append("\nPress u to try again.")
         elif self.doc is None:
             note.append("loading the env file...")
         elif not self.doc.editable:
@@ -871,12 +879,23 @@ class NtsTopApp(App[None]):
         return env, backups, ""
 
     def _load_env(self) -> None:
+        self._env_gen += 1
+        gen = self._env_gen
+
         def work() -> None:
-            self.call_from_thread(self._env_loaded, *self._fetch_env())
+            self.call_from_thread(self._env_loaded, *self._fetch_env(), gen)
 
         self.run_worker(work, thread=True, group="env")
 
-    def _env_loaded(self, env: EnvFile | None, backups: list[Backup], error: str) -> None:
+    def _env_loaded(
+        self, env: EnvFile | None, backups: list[Backup], error: str, gen: int | None = None
+    ) -> None:
+        """Show a file that was read. ``gen`` is the load it belongs to: an answer that a newer
+        load (or a save) has overtaken must not replace a document that may be edited by now."""
+        if gen is None:
+            self._env_gen += 1
+        elif gen != self._env_gen:
+            return
         self.env_error = error
         if env is not None:
             self.env = env
@@ -1042,9 +1061,7 @@ class NtsTopApp(App[None]):
     def action_cfg_discard(self) -> None:
         """Throw away unsaved edits and re-read the file from the Firewalla (asks when dirty)."""
         doc = self.doc
-        if doc is None:
-            return
-        if doc.dirty:
+        if doc is not None and doc.dirty:
 
             def done(yes: bool | None) -> None:
                 if yes:

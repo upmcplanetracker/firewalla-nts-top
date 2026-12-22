@@ -137,6 +137,10 @@ class RunModal(ModalScreen[None]):
         self._title = title
         self._close_after = close_after
         self.finished = False
+        # Output can arrive from the worker before the dialog's widgets exist.
+        self._ready = False
+        self._early: list[tuple[str, bool]] = []
+        self._outcome: tuple[bool, str] | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog wide"):
@@ -144,12 +148,26 @@ class RunModal(ModalScreen[None]):
             yield RichLog(id="log", wrap=True, markup=False, highlight=False)
             yield Static(Text("running...", style="dim"), id="run-state")
 
+    def on_mount(self) -> None:
+        self._ready = True
+        for line, err in self._early:
+            self.write(line, err=err)
+        self._early.clear()
+        if self._outcome is not None:
+            self.done(*self._outcome)
+
     def write(self, line: str, *, err: bool = False) -> None:
         """Append one output line."""
+        if not self._ready:
+            self._early.append((line, err))
+            return
         self.query_one(RichLog).write(Text(line, style="yellow" if err else ""))
 
     def done(self, ok: bool, message: str) -> None:
         """Mark the run finished; the user may now close the window."""
+        if not self._ready:
+            self._outcome = (ok, message)
+            return
         self.finished = True
         style = "bold green" if ok else "bold red"
         self.query_one("#run-state", Static).update(
