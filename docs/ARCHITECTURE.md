@@ -23,6 +23,10 @@ browser / terminal --> nts-top (one process per page) --SSH--> Firewalla
   runs detached there (`setsid`, output to a file in `/tmp`). Closing the page, a container
   restart or `APPLY_TIMEOUT` only stops the watching; the script finishes. Afterwards nts-top
   re-reads the file: saved, not saved (edits kept), or changed by someone else (edits kept).
+- **Closed pages**: unsaved edits are mirrored to `/tmp/ntstop/draft-*` in the container. When the
+  page that made them is gone (closed tab, suspended phone, dropped terminal), the next one that
+  opens the Config view offers them back, unless the env file has changed since. `/tmp` is a
+  tmpfs, so a container restart or auto-update still loses them.
 - **History**: the Status view keeps the last 60 offsets per source in memory (a Trend column)
   and shows how much each listener counter grew since the previous measurement.
 - **`/status.json`** and `healthcheck --strict`: one summary of the same measurements for

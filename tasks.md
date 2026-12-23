@@ -87,3 +87,10 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] CI on the Dockerfile's Python; `.env.example`
 - [x] tests for each
 - [ ] PR -> `main`
+
+## I. Third boundary audit (plan.md section 19, branch `fix/boundary-hardening-3`)
+- [x] ui: run dialog locked until the env file is re-read
+- [x] draft: unsaved edits survive the page; offer, version check, discard
+- [x] config: key and known_hosts must be non-empty regular files
+- [x] tests for each; end-to-end run through `ntstop web`
+- [ ] PR -> `main`

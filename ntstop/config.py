@@ -225,6 +225,11 @@ class _Env:
         path = Path(value)
         if value and not os.access(path, os.R_OK):
             self.errors.append(f"{name}: file not readable")
+        elif value and not path.is_file():
+            # Docker creates a directory for a bind mount whose source does not exist.
+            self.errors.append(f"{name}: not a file (does the mounted file exist on the host?)")
+        elif value and path.stat().st_size == 0:
+            self.errors.append(f"{name}: file is empty (did ssh-keyscan or the copy fail?)")
         return path
 
 

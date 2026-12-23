@@ -10,7 +10,7 @@ its value. `ntstop check-config` prints the effective settings.
 | `FW_PORT` | `22` | SSH port |
 | `FW_USER` | `pi` | SSH user; needs passwordless `sudo` for the NTS script |
 | `FW_NAME` | `Firewalla` | Label in the header |
-| `FW_SSH_KEY` | `/run/secrets/fw_ssh_key` | Private key (readable file) |
+| `FW_SSH_KEY` | `/run/secrets/fw_ssh_key` | Private key. Must be a non-empty, readable file, as must every key and known_hosts file here: a missing bind-mount source (Docker mounts a directory) stops the start |
 | `FW_KNOWN_HOSTS` | `/run/secrets/fw_known_hosts` | Pinned host key file (checked strictly) |
 | `SSH_CONNECT_TIMEOUT` | `10` | Seconds |
 | `NTS_SCRIPT` | `/home/pi/.firewalla/config/post_main.d/install_and_enforce_ntpd-rs.sh` | Script path on the Firewalla |

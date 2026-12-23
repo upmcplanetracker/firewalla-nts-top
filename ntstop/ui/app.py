@@ -20,6 +20,7 @@ from textual.widgets import ContentSwitcher, DataTable, Static
 
 from ntstop import __version__, checks, envfile, fields
 from ntstop.config import Config
+from ntstop.draft import DraftStore
 from ntstop.envfile import ARRAYS, SCALARS, EnvDoc, EnvEditError
 from ntstop.fw import Firewalla, FwError, InstallResult, validation_mismatch
 from ntstop.lan import LanClient, LanSummary, summarize
@@ -225,6 +226,8 @@ class NtsTopApp(App[None]):
         self._env_gen = 0  # number of the newest env file load; answers of older ones are ignored
         self._check_rows: list[CheckRow] = []
         self.backups: list[Backup] = []
+        self.drafts = DraftStore(cfg.run_dir)
+        self._draft_offered = False  # looked for edits left by an earlier page (once per page)
 
     # ------------------------------------------------------------------ layout
 
@@ -344,6 +347,7 @@ class NtsTopApp(App[None]):
 
             def done(yes: bool | None) -> None:
                 if yes:
+                    self.drafts.clear()
                     self.exit()
 
             self.push_screen(
@@ -738,6 +742,50 @@ class NtsTopApp(App[None]):
             note.append("no changes", style="dim")
         self._q("#cfgnote", Static).update(note)
         self._draw_head()
+        self._mirror_draft()
+
+    def _mirror_draft(self) -> None:
+        """Keep the draft file equal to the unsaved edits (called after every change)."""
+        if self.doc is not None and self.doc.dirty:
+            self.drafts.save(self.doc.original, self.doc.text)
+        else:
+            self.drafts.clear()
+
+    def _offer_draft(self) -> None:
+        """Offer edits that a closed page left behind, if they still fit the live file."""
+        if self._draft_offered or self.doc is None or not self.doc.editable or self.doc.dirty:
+            return
+        self._draft_offered = True
+        draft = self.drafts.claim()
+        if draft is None:
+            return
+        live = self.doc.original
+        if live == draft.text:  # they were saved after all
+            draft.discard()
+            return
+        edits = EnvDoc(draft.original)
+        edits._set(draft.text)
+        at = datetime.fromtimestamp(draft.mtime, self.cfg.tz)
+        body = Text(f"A page that was closed at about {at:%Y-%m-%d %H:%M} had unsaved changes:\n\n")
+        body.append_text(self._diff_text(edits))
+        if live != draft.original:
+            body.append(
+                "\nThe env file has changed since, so they can't be put back. Redo them by hand.",
+                style="bold yellow",
+            )
+            self.push_screen(TextModal("Unsaved changes found", body), lambda _: draft.discard())
+            return
+
+        def done(yes: bool | None) -> None:
+            if yes and self.doc is not None:
+                self.doc._set(draft.text)
+                self._draw_config()  # saves them as this page's own draft
+                self.refresh_bindings()
+            draft.discard()
+
+        self.push_screen(
+            ConfirmModal("Unsaved changes found", body, "Restore them? No deletes them."), done
+        )
 
     # ------------------------------------------------------------------ other hosts
 
@@ -903,6 +951,7 @@ class NtsTopApp(App[None]):
             self.backups = backups
         self._draw_config()
         self.refresh_bindings()
+        self._offer_draft()
 
     def _selected(self) -> tuple[str, str, int | None] | None:
         """``(kind, name, index)`` of the cursor row: ``arr``/``sc`` plus the variable name."""
@@ -1247,13 +1296,18 @@ class NtsTopApp(App[None]):
                 ok, msg = _install_message(res, apply)
             except Exception as exc:
                 ok, msg = False, _why(exc)
-            self.call_from_thread(modal.done, ok, msg)
             # Whatever happened (even a lost connection), re-read the file to learn the truth.
-            fetched = self._fetch_env()
-            lost = res is None or res.lost
-            self.call_from_thread(
-                self._reconcile, fetched, text, base, install_path is not None, lost
-            )
+            # The dialog keeps the keys locked until then: _reconcile replaces the document, and
+            # with it any edit made while the answer was on its way.
+            try:
+                self.call_from_thread(modal.write, "re-reading the env file ...")
+                fetched = self._fetch_env()
+                lost = res is None or res.lost
+                self.call_from_thread(
+                    self._reconcile, fetched, text, base, install_path is not None, lost
+                )
+            finally:
+                self.call_from_thread(modal.done, ok, msg)
 
         self.run_worker(work, thread=True, group="install")
 

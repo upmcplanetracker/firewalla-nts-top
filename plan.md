@@ -279,3 +279,14 @@ ignore it.
 | 8 | `last_install` | `rc` 0 without `installed` (script disabled while it waited for the lock) reads as "succeeded" | Needs `installed` too |
 | 9 | Shipped Python | The image runs Python 3.15, CI tests 3.13; a base image bump is first exercised by a release | CI takes the version from the Dockerfile |
 | 10 | `.env.example` | `APPLY_TIMEOUT=300` contradicts the default (1200) and is shorter than the script's lock wait: watching stops early | Commented out, default shown |
+
+## 19. Third boundary audit (Dec 23 2026, branch `fix/boundary-hardening-3`)
+
+| # | Boundary | Failure today | Fix |
+|---|---|---|---|
+| 1 | Re-read after a save over a slow link | The run dialog could be closed before the env file was read back; the answer then replaced the document, and edits made in between were gone without a word | The dialog stays locked until the file is read back and reconciled |
+| 2 | Page closed with unsaved edits (tab closed or suspended, terminal dropped) | textual-serve ends the app process; the edits existed only there | `ntstop/draft.py`: every change is mirrored to `run_dir`; the next page offers it. `flock` tells a live page's draft from an abandoned one. Never applied over a file that changed since |
+| 3 | Key / known_hosts mounts | A missing host file (Docker mounts an empty directory) or an empty one (`ssh-keyscan` while the box was down) passes `check-config`; every poll then fails with an ssh message that points elsewhere | Startup requires a non-empty regular file and names the variable |
+
+Not done: a cap on open pages. Each one is a process of about 30 MB (measured), so the 256 MB
+limit of the Quadlet/compose file is reached at six or so.
