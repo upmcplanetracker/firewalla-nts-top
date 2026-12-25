@@ -290,3 +290,13 @@ ignore it.
 
 Not done: a cap on open pages. Each one is a process of about 30 MB (measured), so the 256 MB
 limit of the Quadlet/compose file is reached at six or so.
+
+## 20. Security review (Dec 24 2026, branch `fix/websocket-origin`, v1.0.5)
+
+| # | Boundary | Failure today | Fix |
+|---|---|---|---|
+| 1 | Websocket of the web page | textual-serve accepts `/ws` from any page. Reproduced with `Origin: http://evil.example`: full screen received, input accepted | `ntstop/origin.py`: the page must be at the request's `Host` or `WEB_PUBLIC_URL`. No `Origin` (not a browser) is still accepted |
+| 2 | Actions in the job that publishes the image | Pinned by tag, which can be moved | Pinned by commit |
+
+Not covered: DNS rebinding (the page then has the UI's own `Host`). It needs a list of allowed
+names; Unbound's `private-address` setting can stop it at the resolver.

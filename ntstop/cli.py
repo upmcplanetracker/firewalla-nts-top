@@ -15,7 +15,7 @@ import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from ntstop import __version__, config, startup
+from ntstop import __version__, config, origin, startup
 
 HEALTH_DEADLINE = 25.0  # seconds; the image's HEALTHCHECK timeout is 30
 
@@ -130,6 +130,18 @@ def _web(_args: list[str]) -> int:
             if isinstance(response, web.Response) and response.text:
                 response.text = _with_focus_script(response.text)
             return response
+
+        async def handle_websocket(self, request: web.Request) -> web.WebSocketResponse:
+            page = request.headers.get("Origin")
+            if not origin.allowed(page, request.host, cfg.web_public_url):
+                log.warning(
+                    "refused a connection from the page %.200r: this UI is %.200r. Open it at "
+                    "that address, or set WEB_PUBLIC_URL to the one you use",
+                    page,
+                    cfg.web_public_url or request.host,
+                )
+                raise web.HTTPForbidden(text="cross-origin websocket refused")
+            return await super().handle_websocket(request)
 
     server = _Serve(
         f"{sys.executable} -m ntstop ui-web",

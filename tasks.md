@@ -94,3 +94,9 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] config: key and known_hosts must be non-empty regular files
 - [x] tests for each; end-to-end run through `ntstop web`
 - [ ] PR -> `main`
+
+## J. Security review (plan.md section 20, branch `fix/websocket-origin`)
+- [x] websocket origin check, reproduction, tests
+- [x] actions pinned by commit
+- [x] docs, CHANGELOG.md, version
+- [ ] PR -> `main`
