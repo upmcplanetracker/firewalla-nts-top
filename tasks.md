@@ -100,3 +100,10 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] actions pinned by commit
 - [x] docs, CHANGELOG.md, version
 - [ ] PR -> `main`
+
+## K. Zombie processes (plan.md section 21, branch `fix/zombie-processes`)
+- [x] find out which kind, reproduction with a real sshd
+- [x] `tini` as PID 1
+- [x] regression test, control, image test in CI and before a release
+- [x] docs, CHANGELOG.md, version
+- [ ] PR -> `main`

@@ -25,13 +25,14 @@ LABEL org.opencontainers.image.title="firewalla-nts-top" \
       org.opencontainers.image.source="https://github.com/upmcplanetracker/firewalla-nts-top" \
       org.opencontainers.image.licenses="MIT"
 
-# openssh-client only. ssh refuses to run without a passwd entry for the current UID.
+# openssh-client, and tini as PID 1 (see ENTRYPOINT). ssh refuses to run without a passwd entry for
+# the current UID.
 # APT_REFRESH: CI passes a per-run value so a cached layer can't ship stale Debian packages.
 ARG APT_REFRESH=none
 RUN echo "apt refresh: ${APT_REFRESH}" \
  && apt-get update \
  && apt-get upgrade -y --no-install-recommends \
- && apt-get install -y --no-install-recommends openssh-client \
+ && apt-get install -y --no-install-recommends openssh-client tini \
  && rm -rf /var/lib/apt/lists/* \
  && python -m pip uninstall -y -q pip \
  && groupadd --gid 1000 ntstop \
@@ -62,5 +63,8 @@ USER 1000:1000
 WORKDIR /tmp
 HEALTHCHECK --interval=60s --timeout=30s --start-period=30s --retries=3 \
   CMD ["ntstop", "healthcheck"]
-ENTRYPOINT ["ntstop"]
+# ssh leaves a process for reusing its connection, which PID 1 inherits. tini cleans it up when it
+# ends; ntstop as PID 1 left a zombie per connection. -s: also when the container already has an
+# init (RunInit=true, --init).
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "ntstop"]
 CMD ["web"]
