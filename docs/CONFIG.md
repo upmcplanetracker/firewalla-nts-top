@@ -35,6 +35,10 @@ its value. `ntstop check-config` prints the effective settings.
 | `TZ` | `UTC` | Display time zone |
 | `LOG_LEVEL` | `INFO` | |
 
+Only the page's own address may connect to the UI. If the page stays blank and the log says
+`refused a connection from the page ...`, open it at the address the log names, or set
+`WEB_PUBLIC_URL` to the one you use.
+
 Variables that start like these settings (`FW_`, `CONFIG_`, `WEB_`, ...) but are not one of them
 are listed as `WARNING` lines at startup and by `ntstop check-config`, so a typo such as
 `CONFIG_EDITS=on` does not go unnoticed.

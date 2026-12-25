@@ -36,6 +36,6 @@ Needs the NTS script from the PR that adds `--status --json` (see
 
 Everything else: [configuration](docs/CONFIG.md) · [Firewalla setup](docs/FIREWALLA.md) ·
 [other LAN hosts](docs/LAN.md) · [how it works](docs/ARCHITECTURE.md) ·
-[security](SECURITY.md)
+[security](SECURITY.md) · [changelog](CHANGELOG.md)
 
 MIT licensed.
