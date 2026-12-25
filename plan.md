@@ -300,3 +300,13 @@ limit of the Quadlet/compose file is reached at six or so.
 
 Not covered: DNS rebinding (the page then has the UI's own `Host`). It needs a list of allowed
 names; Unbound's `private-address` setting can stop it at the resolver.
+
+## 21. Zombie processes (Dec 25 2026, branch `fix/zombie-processes`, v1.0.6)
+
+| # | Boundary | Failure today | Fix |
+|---|---|---|---|
+| 1 | The process ssh keeps for `ControlPersist` | PID 1 of the container inherits it. PID 1 was ntstop, which only waits for what it started, so each connection that ended left zombies (reproduced with a real sshd). blocktop had 1,173 | `tini` as PID 1, in the image, so no Quadlet has to change. No `SIGCHLD`/`waitpid(-1)` in Python: either can take the exit status `subprocess` is waiting for |
+
+ntstop's own children are all waited for, also after a timeout, a kill or an exception.
+`tests/zombie_cycles.py` checks both, under the image's init and in the finished image. Pull requests
+now build the image to run it.
