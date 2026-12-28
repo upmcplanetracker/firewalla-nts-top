@@ -26,6 +26,10 @@ _SAFE_HOST = re.compile(r"^[A-Za-z0-9.:-]+$")
 _SAFE_USER = re.compile(r"^[a-z_][a-z0-9_-]*$")
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9 ._'()-]{0,32}$")
 _SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN", re.IGNORECASE)
+# URLs whose path is a credential (an ntfy topic, a webhook key): only the server is shown.
+_SECRET_PATH = frozenset({"NOTIFY_URL"})
+_SAFE_URL = re.compile(r"(https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/-]*)?)?")
+_SAFE_TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{0,512}")
 TRUE_WORDS = frozenset({"1", "true", "yes", "y", "on", "enable", "enabled"})
 FALSE_WORDS = frozenset({"0", "false", "no", "n", "off", "disable", "disabled"})
 _BOOL_HINT = "must be on or off (also true/false, yes/no, 1/0, enable/disable)"
@@ -33,7 +37,7 @@ LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 # Variables with these prefixes are this program's; one it does not read is probably a typo.
 OWN_PREFIXES = (
     "FW_", "NTS_", "NTP_", "POLL_", "SETUP_", "OFFSET_", "CONFIG_", "APPLY_", "ENV_",
-    "WEB_", "LAN_", "SSH_", "LOCK_", "LOG_", "HEALTH_",
+    "WEB_", "LAN_", "SSH_", "LOCK_", "LOG_", "HEALTH_", "NOTIFY_",
 )  # fmt: skip
 # Set by the image or the launcher, not by the user.
 INTERNAL_VARS = frozenset({"NTSTOP_BUILD_REF", "NTSTOP_BUILD_SHA", "NTSTOP_WEB"})
@@ -95,6 +99,13 @@ class Config:
     web_port: int
     web_public_url: str
     web_allowed_hosts: tuple[str, ...]
+    web_max_sessions: int
+    # Alerts (off without a URL)
+    notify_url: str = field(default="", repr=False)  # the path is the topic: a secret
+    notify_kind: str = "ntfy"
+    notify_token: str = field(default="", repr=False)
+    notify_after_minutes: int = 15
+    notify_cooldown_hours: int = 6
     # Other LAN computers (read-only ntp-ctl status pulls, the Hosts view)
     lan_hosts: tuple[LanHost, ...] = ()
     lan_ssh_key: Path = Path("/run/secrets/lan_ssh_key")
@@ -119,6 +130,12 @@ class Config:
         return os.path.dirname(self.nts_env_file)
 
 
+def server_of(url: str) -> str:
+    """``https://ntfy.sh`` of ``https://ntfy.sh/topic`` (``""`` when it is not a URL)."""
+    m = re.match(r"https?://[^/]+", url)
+    return m[0] if m else ""
+
+
 class _Env:
     """Reads raw values, honouring ``*_FILE`` indirection, and collects errors."""
 
@@ -138,7 +155,9 @@ class _Env:
         if name in self._from_file:
             self.seen[name] = ("(read from file)", "file")
         else:
-            shown = "***" if _SECRET_NAME.search(name) else str(value)
+            shown = "***" if _SECRET_NAME.search(name) and value else str(value)
+            if name in _SECRET_PATH and shown:
+                shown = f"{server_of(shown)}/***"
             self.seen[name] = (shown, "set" if was_set else "default")
 
     def raw(self, name: str) -> str | None:
@@ -361,6 +380,12 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         web_port=port,
         web_public_url=public,
         web_allowed_hosts=allowed_hosts,
+        web_max_sessions=e.int_("WEB_MAX_SESSIONS", 5, 1, 50),
+        notify_url=e.str_("NOTIFY_URL", "", _SAFE_URL),
+        notify_kind=e.str_("NOTIFY_KIND", "ntfy", choices=("ntfy", "webhook")),
+        notify_token=e.str_("NOTIFY_TOKEN", "", _SAFE_TOKEN),
+        notify_after_minutes=e.int_("NOTIFY_AFTER_MINUTES", 15, 0, 1440),
+        notify_cooldown_hours=e.int_("NOTIFY_COOLDOWN_HOURS", 6, 1, 168),
         lan_hosts=lan_hosts,
         lan_ssh_key=lan_key,
         lan_known_hosts=lan_known,

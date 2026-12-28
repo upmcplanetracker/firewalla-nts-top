@@ -17,7 +17,7 @@ its value. `ntstop check-config` prints the effective settings.
 | `NTS_ENV_FILE` | `/home/pi/.firewalla/config/ntpd-rs.env` | Env file the script reads |
 | `NTP_CTL_CONFIG` | `/etc/ntpd-rs/ntp.toml` | Passed to `ntp-ctl --config` |
 | `POLL_SECONDS` | `60` | `ntp-ctl status` interval, 10-3600 (only while a page is open) |
-| `SETUP_POLL_MINUTES` | `5` | `--status --json` interval, 1-60 |
+| `SETUP_POLL_MINUTES` | `5` | `--status --json` interval, 1-60; also how often [alerts](#alerts) are checked |
 | `OFFSET_WARN_MS` | `5` | Source offset above this is a WARN |
 | `LAN_HOSTS` | empty | Computers for the Hosts view: `label=user@host[:port]`, comma separated; IPv6 as `[addr]`. See [LAN.md](LAN.md) |
 | `LAN_SSH_KEY` | `/run/secrets/lan_ssh_key` | Dedicated private key for those computers (required when `LAN_HOSTS` is set) |
@@ -33,6 +33,12 @@ its value. `ntstop check-config` prints the effective settings.
 | `WEB_BIND` | `localhost:8084` (`*:8084` in the image) | `host:port`; `*` = IPv4 and IPv6 |
 | `WEB_PUBLIC_URL` | derived | Set when behind a proxy that changes the address |
 | `WEB_ALLOWED_HOSTS` | empty | Other names the page may be opened by, comma separated: `nts.example.org`, `*.example.org`. Always allowed: IP addresses, names without a dot, private endings (`.lan`, `.local`, `.home.arpa`, `.internal`, `.home`, `.corp`, `.localdomain`, `.localhost`) and the name in `WEB_PUBLIC_URL`. `*` turns the check off |
+| `WEB_MAX_SESSIONS` | `5` | Browser pages that may be open at once, 1-50. Each is a process of about 31 MB, so five fit in the 256 MB of the example files; raise both together. One page more shows a notice that tries again every 5 seconds |
+| `NOTIFY_URL` | empty | Where [alerts](#alerts) go, for example `https://ntfy.sh/your-topic`. Empty = off |
+| `NOTIFY_KIND` | `ntfy` | `ntfy`, or `webhook` for a JSON POST |
+| `NOTIFY_TOKEN` | empty | Sent as `Authorization: Bearer ...`, if your server needs one |
+| `NOTIFY_AFTER_MINUTES` | `15` | How long a problem must last before it is sent, 0-1440 |
+| `NOTIFY_COOLDOWN_HOURS` | `6` | A problem that lasts is sent again after this time, 1-168 |
 | `TZ` | `UTC` | Display time zone |
 | `LOG_LEVEL` | `INFO` | |
 
@@ -47,6 +53,36 @@ browser takes nts-top for a part of that site.
 Variables that start like these settings (`FW_`, `CONFIG_`, `WEB_`, ...) but are not one of them
 are listed as `WARNING` lines at startup and by `ntstop check-config`, so a typo such as
 `CONFIG_EDITS=on` does not go unnoticed.
+
+## Alerts
+
+Set `NOTIFY_URL` and nts-top tells you about these problems. It needs the web UI
+(`WEB_ENABLED=true`), but no page has to be open.
+
+| Alert | Sent when |
+| --- | --- |
+| time status can't be read | The Firewalla does not answer over SSH, or `ntp-ctl status` fails |
+| NTS script does not answer | `ntp-ctl status` works, but the script's `--status` does not |
+| ntpd-rs is not running | The time daemon is not active |
+| ntpd-rs.env is not valid | The script would refuse the file, also at the next reboot |
+| NTP intercept is off | ntpd-rs runs, but the IPv4 redirect rules are missing |
+| clock not synchronized | `ntp-ctl status` reports stratum 16 |
+| too few time sources | Fewer than 3 sources answer, or fewer than you configured if that is less |
+
+- nts-top looks every `SETUP_POLL_MINUTES`. A problem is sent once it has lasted
+  `NOTIFY_AFTER_MINUTES`, so a reboot or an update stays quiet. When it is over you get one
+  "resolved" message.
+- One cause gives one alert: while ntpd-rs is down you are not also told that the intercept is off.
+- What was sent is kept in memory. After a container restart, a problem that is still there is
+  sent again.
+- `podman exec firewalla-nts-top ntstop test-alert` sends a test message.
+- The topic in `NOTIFY_URL` works like a password. nts-top logs only the server name. To keep it out
+  of the env file, use `NOTIFY_URL_FILE` and `NOTIFY_TOKEN_FILE`.
+- Redirects are not followed; put the final address in `NOTIFY_URL`.
+- If the Firewalla has no internet, a message to a public server can't leave either. It is tried
+  again every minute until it goes out or the problem is over.
+
+The webhook body is `{"key", "title", "message", "state": "firing" or "resolved", "source": "nts-top"}`.
 
 ## Health and `/status.json`
 

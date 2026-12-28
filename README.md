@@ -3,7 +3,8 @@
 A small dashboard and editor for the NTS time setup from
 [ntpd-rs-nts-for-firewalla](https://github.com/upmcplanetracker/ntpd-rs-nts-for-firewalla).
 It shows `ntp-ctl status` live while a page is open, checks that the setup is healthy, and lets
-you edit `ntpd-rs.env` in a menu and apply it. Terminal or browser, same app as
+you edit `ntpd-rs.env` in a menu and apply it. It can also send you an alert when the time setup
+breaks. Terminal or browser, same app as
 [firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop).
 
 ![screenshot](docs/screenshot.svg)

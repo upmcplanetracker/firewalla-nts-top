@@ -6,8 +6,12 @@ browser / terminal --> nts-top (one process per page) --SSH--> Firewalla
                                                                NTS script --status/--validate/--install-env
 ```
 
-- No daemon, no database. Each terminal or browser tab runs its own process, so polling stops
-  when the page closes. Open pages share one `ntp-ctl status` answer for 15 s.
+- No daemon, no database. Each terminal or browser tab runs its own process, so its polling stops
+  when the page closes. Open pages share one `ntp-ctl status` answer for 15 s. At most
+  `WEB_MAX_SESSIONS` browser pages run at once.
+- **Alerts** (off by default): a thread of the web server measures every `SETUP_POLL_MINUTES`, also
+  with no page open, and sends what has lasted `NOTIFY_AFTER_MINUTES`. Something that could not be
+  measured counts neither as a problem nor as solved.
 - **Status**: `ntp-ctl status` every `POLL_SECONDS`, parsed tolerantly (unknown lines are ignored).
 - **Check**: PASS/WARN/FAIL rows built from `ntp-ctl status` and the script's `--status --json`
   (package, daemon, env file, applied or pending, intercept rules, competing time services).

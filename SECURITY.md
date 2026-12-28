@@ -10,6 +10,8 @@
   mode 600 and [limit where it works from](docs/FIREWALLA.md).
 - SSH uses `BatchMode`, a pinned host key (`StrictHostKeyChecking yes`) and no agent forwarding.
 - The container runs as 1000:1000 with a read-only root, no capabilities and no pip.
-- Logs never contain the env file's contents.
+- Logs never contain the env file's contents, the path of `NOTIFY_URL` or its token.
+- Alerts go only to `NOTIFY_URL`. They name the problem, which can include an SSH error with the
+  Firewalla's address. Redirects are not followed, so the token stays with that server.
 
 Report problems through GitHub's private vulnerability reporting for this repository.

@@ -288,8 +288,8 @@ ignore it.
 | 2 | Page closed with unsaved edits (tab closed or suspended, terminal dropped) | textual-serve ends the app process; the edits existed only there | `ntstop/draft.py`: every change is mirrored to `run_dir`; the next page offers it. `flock` tells a live page's draft from an abandoned one. Never applied over a file that changed since |
 | 3 | Key / known_hosts mounts | A missing host file (Docker mounts an empty directory) or an empty one (`ssh-keyscan` while the box was down) passes `check-config`; every poll then fails with an ssh message that points elsewhere | Startup requires a non-empty regular file and names the variable |
 
-Not done: a cap on open pages. Each one is a process of about 30 MB (measured), so the 256 MB
-limit of the Quadlet/compose file is reached at six or so.
+Not done here: a cap on open pages. Each one is a process of about 30 MB (measured), so the 256 MB
+limit of the Quadlet/compose file is reached at six or so. Added in section 23.
 
 ## 20. Security review (Dec 24 2026, branch `fix/websocket-origin`, v1.0.5)
 
@@ -298,8 +298,7 @@ limit of the Quadlet/compose file is reached at six or so.
 | 1 | Websocket of the web page | textual-serve accepts `/ws` from any page. Reproduced with `Origin: http://evil.example`: full screen received, input accepted | `ntstop/origin.py`: the page must be at the request's `Host` or `WEB_PUBLIC_URL`. No `Origin` (not a browser) is still accepted |
 | 2 | Actions in the job that publishes the image | Pinned by tag, which can be moved | Pinned by commit |
 
-Not covered: DNS rebinding (the page then has the UI's own `Host`). It needs a list of allowed
-names; Unbound's `private-address` setting can stop it at the resolver.
+Not covered here: DNS rebinding (the page then has the UI's own `Host`). Fixed in section 22.
 
 ## 21. Zombie processes (Dec 25 2026, branch `fix/zombie-processes`, v1.0.6)
 
@@ -310,3 +309,39 @@ names; Unbound's `private-address` setting can stop it at the resolver.
 ntstop's own children are all waited for, also after a timeout, a kill or an exception.
 `tests/zombie_cycles.py` checks both, under the image's init and in the finished image. Pull requests
 now build the image to run it.
+
+## 22. DNS rebinding (Dec 28 2026, PR #18, v1.1.0)
+
+| # | Boundary | Failure today | Fix |
+|---|---|---|---|
+| 1 | `Host` header of the web page | A website that points its own name at the LAN address passes the origin check of section 20: page and `Host` agree. It could read the page and use the editor | Every request must use an IP address, a private name, or a name from `WEB_ALLOWED_HOSTS` / `WEB_PUBLIC_URL`; anything else gets 403 |
+
+## 23. Alerts and a page limit (Dec 28 2026, branch `feat/alerts-and-session-limit`, v1.2.0)
+
+**Alerts.** nts-top only told you something when you looked. The two failures that matter are quiet:
+the clock drifts for days without sync, and with the intercept off LAN clients just use other
+servers.
+
+- A thread of `ntstop web`, not a daemon: one process fewer, and it shares the answers of
+  `/status.json`. Nothing runs without `NOTIFY_URL`.
+- Same settings, message format and rules as blocktop's alerts (cooldown, "resolved", no redirects).
+- Hold time (`NOTIFY_AFTER_MINUTES`): ntpd-rs is unsynchronized for minutes after each restart.
+- A condition that could not be measured is neither sent nor resolved. Otherwise a lost SSH
+  connection would "resolve" a clock that is still wrong.
+- One cause, one alert: a stopped daemon hides "status" and "intercept".
+- State in memory: the root is read-only and there is no volume. Cost: one repeat after a restart.
+- Monotonic time throughout, since a wrong clock is one of the things to report.
+- Not done: missed-run alerts for nts-top itself. If it is down it can't tell; use `/status.json`
+  with an uptime monitor for that.
+
+**Page limit.** `WEB_MAX_SESSIONS` = 5. Measured: 36 MB for the server and 31 MB per page.
+
+- textual-serve covers the screen with "Session ended" when the websocket closes, so a refusal sent
+  there would not be seen. `/` therefore answers 503 with a page that reloads itself, and `/ws` is
+  counted as the real limit.
+- A reload takes the new page before the old process has ended, so both wait up to 3 s for a place.
+- A page that vanished (sleeping phone) is dropped by textual-serve's heartbeat (15 s).
+
+**Found by the tests on the way:** `_setup_done` checked only `is_running`, which is still true for a
+moment after the screens are gone, so a late answer raised `NoMatches`. All worker answers now go
+through `_can_draw`.
