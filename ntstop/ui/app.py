@@ -283,6 +283,11 @@ class NtsTopApp(App[None]):
             raise NoMatches(str(selector))
         return stack[0].query_one(selector, expect) if expect else stack[0].query_one(selector)
 
+    def _can_draw(self) -> bool:
+        """False once the app is closing: a worker's answer can arrive after the widgets went."""
+        stack = self.screen_stack if self.is_running else []
+        return bool(stack) and bool(stack[0].query("#hint"))
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         """Lock the app keys while a dialog is open; show config keys only where they apply."""
         if isinstance(self.screen, ModalScreen):
@@ -471,7 +476,7 @@ class NtsTopApp(App[None]):
 
     def _ntp_done(self, result: NtpStatus | None, error: str) -> None:
         self._busy_ntp = False
-        if not self.is_running:
+        if not self._can_draw():
             return
         self._next_ntp = time.monotonic() + self.cfg.poll_seconds
         self.last_poll = time.time()
@@ -515,7 +520,7 @@ class NtsTopApp(App[None]):
 
     def _setup_done(self, result: SetupStatus | None, error: str) -> None:
         self._busy_setup = False
-        if not self.is_running:
+        if not self._can_draw():
             return
         wait = self.cfg.setup_poll_minutes * 60.0
         self._next_setup = time.monotonic() + (min(wait, SETUP_RETRY) if error else wait)
@@ -889,7 +894,8 @@ class NtsTopApp(App[None]):
         self.lan_last[label] = (time.time(), result)
         if had_output:
             self.lan_summary[label] = found
-        self._draw_lan()
+        if self._can_draw():
+            self._draw_lan()
 
     # ------------------------------------------------------------------ verify
 
@@ -940,6 +946,8 @@ class NtsTopApp(App[None]):
     ) -> None:
         """Show a file that was read. ``gen`` is the load it belongs to: an answer that a newer
         load (or a save) has overtaken must not replace a document that may be edited by now."""
+        if not self._can_draw():
+            return
         if gen is None:
             self._env_gen += 1
         elif gen != self._env_gen:

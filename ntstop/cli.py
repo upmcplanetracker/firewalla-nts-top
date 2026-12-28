@@ -5,6 +5,7 @@
 ``ntstop check-config`` validate the environment and exit
 ``ntstop healthcheck``  exit 0 if the Firewalla answers ``ntp-ctl status``
 ``ntstop healthcheck --strict``  ... and it is synchronized with at least 3 sources answering
+``ntstop test-alert``   send a test message to ``NOTIFY_URL``
 ``ntstop version``      print the version
 """
 
@@ -16,7 +17,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from ntstop import __version__, config, origin, startup
+from ntstop import __version__, config, origin, sessions, startup
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -141,9 +142,15 @@ def _web(_args: list[str]) -> int:
         log.error("no usable WEB_BIND address")
         return 2
 
+    from ntstop import alerts  # noqa: PLC0415
     from ntstop.summary import StatusService, json_handler  # noqa: PLC0415
 
-    status = json_handler(StatusService(cfg)) if cfg.web_status_json else None
+    service = StatusService(cfg)
+    status = json_handler(service) if cfg.web_status_json else None
+    if cfg.notify_url:
+        alerts.Watcher(cfg, service).start()
+
+    limit = sessions.SessionLimit(cfg.web_max_sessions)
 
     class _Serve(Server):
         """Build the browser's websocket URL from the request, not the bind address."""
@@ -156,6 +163,10 @@ def _web(_args: list[str]) -> int:
             return app
 
         async def handle_index(self, request):  # type: ignore[no-untyped-def]
+            if not await limit.free():
+                return web.Response(
+                    text=limit.busy_page("nts-top"), content_type="text/html", status=503
+                )
             if not cfg.web_public_url:
                 proto = request.headers.get("X-Forwarded-Proto", request.scheme)
                 self.public_url = f"{'https' if proto == 'https' else 'http'}://{request.host}"
@@ -174,7 +185,12 @@ def _web(_args: list[str]) -> int:
                     cfg.web_public_url or request.host,
                 )
                 raise web.HTTPForbidden(text="cross-origin websocket refused")
-            return await super().handle_websocket(request)
+            try:
+                async with limit.hold():
+                    return await super().handle_websocket(request)
+            except sessions.NoFreeSession:
+                log.warning("refused a page: %d are open (WEB_MAX_SESSIONS)", limit.active)
+                raise web.HTTPServiceUnavailable(text="too many open pages") from None
 
     server = _Serve(
         f"{sys.executable} -m ntstop ui-web",
@@ -228,6 +244,20 @@ def _healthcheck(args: list[str]) -> int:
     return 0
 
 
+def _test_alert(_args: list[str]) -> int:
+    cfg = _load(require_ssh=False)
+    from ntstop import alerts  # noqa: PLC0415
+
+    if not cfg.notify_url:
+        print("NOTIFY_URL is not set: alerts are off", file=sys.stderr)
+        return 2
+    _logging("WARNING", cfg.tz)  # says why, if it fails
+    if not alerts.send_test(cfg):
+        return 1
+    print(f"test message sent to {config.server_of(cfg.notify_url)} ({cfg.notify_kind})")
+    return 0
+
+
 def _version(_args: list[str]) -> int:
     print(f"nts-top {__version__}")
     return 0
@@ -240,6 +270,7 @@ _COMMANDS = {
     "web": _web,
     "healthcheck": _healthcheck,
     "check-config": _check_config,
+    "test-alert": _test_alert,
     "version": _version,
 }
 

@@ -107,3 +107,15 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] regression test, control, image test in CI and before a release
 - [x] docs, CHANGELOG.md, version
 - [ ] PR -> `main`
+
+## L. DNS rebinding (plan.md section 22, PR #18)
+- [x] host check, `WEB_ALLOWED_HOSTS`, tests, docs, version
+- [x] PR -> `main`
+
+## M. Alerts and a page limit (plan.md section 23, branch `feat/alerts-and-session-limit`)
+- [x] measure memory per page
+- [x] sessions: limit, self-refreshing notice
+- [x] alerts: conditions, hold / cooldown / resolved, ntfy and webhook, `ntstop test-alert`
+- [x] tests for each; run with a real web server and a local receiver
+- [x] docs, CHANGELOG.md, version
+- [ ] PR -> `main`

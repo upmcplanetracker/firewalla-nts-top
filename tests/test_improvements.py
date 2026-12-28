@@ -321,3 +321,17 @@ async def test_add_goes_to_the_highlighted_list_and_empty_lists_stay_addable(
         assert isinstance(app.screen, InputModal)
         await pilot.press(*"11:22:33:44:55:66", "enter")
         assert [i.text for i in app.doc.items("NTPD_RS_INTERCEPT_EXEMPT")] == ["11:22:33:44:55:66"]
+
+
+async def test_answers_that_arrive_while_closing(fake_fw: FakeFw) -> None:
+    app = app_for(fake_fw)
+    async with app.run_test(size=(140, 50)) as pilot:
+        await settle(pilot, lambda: app.setup is not None)
+    app._setup_done(None, "late")  # used to raise NoMatches on the way out
+    app._ntp_done(None, "late")
+    app._lan_done("x", "late")
+    app._env_loaded(None, [], "late")
+    assert app.setup_error != "late"
+    app._running = True  # still "running" while the screens are already gone
+    app._setup_done(None, "late")
+    app._ntp_done(None, "late")

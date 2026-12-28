@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from importlib import metadata
 
 from ntstop import __version__
-from ntstop.config import Config
+from ntstop.config import Config, server_of
 
 _ARCH = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 
@@ -106,6 +106,12 @@ def summary_lines(cfg: Config, plan: list[Bind] | None = None) -> list[str]:
     ]
     lines.append(
         f"config editing in the terminal: {'ON' if cfg.config_edit else 'off (CONFIG_EDIT)'}"
+    )
+    lines.append(
+        f"alerts: {cfg.notify_kind} to {server_of(cfg.notify_url)}, after "
+        f"{cfg.notify_after_minutes} min, again every {cfg.notify_cooldown_hours} h"
+        if cfg.notify_url
+        else "alerts: off (NOTIFY_URL)"
     )
     if not cfg.web_enabled:
         lines.append("web: disabled (WEB_ENABLED=false)")

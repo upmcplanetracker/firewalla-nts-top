@@ -3,6 +3,24 @@
 Breaking changes and security fixes, newest first. For everything else, see the
 [releases](https://github.com/upmcplanetracker/firewalla-nts-top/releases).
 
+## v1.2.0
+
+No breaking changes, and nothing to change in your Quadlet or compose file.
+
+**New**
+
+- **Alerts** through ntfy or a webhook, for example when the clock loses sync, too few sources answer
+  or the NTP intercept is off. Set `NOTIFY_URL` to turn them on; see
+  [Alerts](docs/CONFIG.md#alerts).
+- **At most 5 browser pages at once** (`WEB_MAX_SESSIONS`). Each page is a process of its own, and
+  too many of them ran the container out of memory. If you use more than five, raise the setting and
+  the container's memory limit.
+
+**Fixed**
+
+- An answer from the Firewalla that arrived just as a page was closing ended that page with an error
+  instead of quietly.
+
 ## v1.1.0
 
 **Breaking** (web page only)

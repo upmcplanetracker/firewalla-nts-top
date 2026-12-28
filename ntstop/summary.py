@@ -11,6 +11,7 @@ import asyncio
 import threading
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -95,8 +96,19 @@ def build(
     return doc
 
 
+@dataclass(frozen=True, slots=True)
+class Measured:
+    """The latest answers. With an ``..._error`` the last call failed; ``setup`` may then still
+    be the answer from before."""
+
+    ntp: NtpStatus | None = None
+    ntp_error: str = ""
+    setup: SetupStatus | None = None
+    setup_error: str = ""
+
+
 class StatusService:
-    """Answers ``/status.json`` without multiplying SSH calls (thread-safe)."""
+    """Measures for ``/status.json`` and the alerts without multiplying SSH calls (thread-safe)."""
 
     def __init__(self, cfg: Config, fw: Firewalla | None = None) -> None:
         self.cfg = cfg
@@ -105,11 +117,11 @@ class StatusService:
         self._setup: SetupStatus | None = None
         self._setup_error = ""
         self._setup_at = float("-inf")  # monotonic
-        self._failed: dict[str, Any] | None = None  # the last document without a time status
+        self._failed: Measured | None = None  # the last measurement without a time status
         self._failed_at = float("-inf")  # monotonic
 
-    def _setup_status(self) -> tuple[SetupStatus | None, str]:
-        wait = self.cfg.setup_poll_minutes * 60.0
+    def _setup_status(self, max_age: float | None) -> tuple[SetupStatus | None, str]:
+        wait = self.cfg.setup_poll_minutes * 60.0 if max_age is None else max_age
         if self._setup_error:
             wait = min(wait, SETUP_RETRY)
         if time.monotonic() - self._setup_at >= wait:
@@ -121,7 +133,13 @@ class StatusService:
         return self._setup, self._setup_error
 
     def snapshot(self) -> dict[str, Any]:
-        """The current document (blocking: run it off the event loop).
+        """The current ``/status.json`` document (blocking: run it off the event loop)."""
+        m = self.measure()
+        return build(self.cfg, m.ntp, m.setup, ntp_error=m.ntp_error, setup_error=m.setup_error)
+
+    def measure(self, max_setup_age: float | None = None) -> Measured:
+        """The current state (blocking). ``max_setup_age``: seconds an answer of the script's
+        ``--status`` may be old, instead of ``SETUP_POLL_MINUTES``.
 
         A failure is shared for ``CACHE_TTL`` seconds, as good answers are by the ``ntp-ctl``
         cache: with the Firewalla unreachable each call takes up to 30 s, and monitors that time
@@ -136,11 +154,11 @@ class StatusService:
                 ntp = self.fw.ntp_status()
             except FwError as exc:
                 ntp_error = str(exc)
-            setup, setup_error = self._setup_status()
-            doc = build(self.cfg, ntp, setup, ntp_error=ntp_error, setup_error=setup_error)
+            setup, setup_error = self._setup_status(max_setup_age)
+            measured = Measured(ntp, ntp_error, setup, setup_error)
             if ntp is None:
-                self._failed, self._failed_at = doc, time.monotonic()
-            return doc
+                self._failed, self._failed_at = measured, time.monotonic()
+            return measured
 
 
 def json_handler(
