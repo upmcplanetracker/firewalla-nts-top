@@ -44,6 +44,7 @@ _LAN_ENTRY = re.compile(
     r"@(?P<host>\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::(?P<port>\d{1,5}))?"
 )
 _SAFE_CMD = re.compile(r"[A-Za-z0-9._/-]+")
+_WEB_NAME = re.compile(r"(\*\.)?[a-z0-9_-]+(\.[a-z0-9_-]+)*")
 
 
 class ConfigError(Exception):
@@ -93,6 +94,7 @@ class Config:
     web_hosts: tuple[str, ...]
     web_port: int
     web_public_url: str
+    web_allowed_hosts: tuple[str, ...]
     # Other LAN computers (read-only ntp-ctl status pulls, the Hosts view)
     lan_hosts: tuple[LanHost, ...] = ()
     lan_ssh_key: Path = Path("/run/secrets/lan_ssh_key")
@@ -282,6 +284,21 @@ def _parse_bind(env: _Env) -> tuple[str, tuple[str, ...], int]:
     return bind, (host,), int(port_s)
 
 
+def _allowed_hosts(env: _Env) -> tuple[str, ...]:
+    """``WEB_ALLOWED_HOSTS``: extra names the web UI may be opened by, comma separated.
+
+    A name, ``*.domain`` for everything below it, or ``*`` to turn the check off.
+    """
+    raw = env.str_("WEB_ALLOWED_HOSTS", "")
+    names = tuple(n.strip().lower() for n in raw.split(",") if n.strip())
+    if not all(n == "*" or _WEB_NAME.fullmatch(n) for n in names):
+        env.errors.append(
+            "WEB_ALLOWED_HOSTS: names separated by commas, without http:// or a port "
+            "(nas.example.org, *.example.org)"
+        )
+    return names
+
+
 def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> Config:
     """Build a :class:`Config` from ``env`` (default ``os.environ``); raise :class:`ConfigError`."""
     e = _Env(os.environ if env is None else env)
@@ -314,6 +331,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
     web_enabled = e.bool_("WEB_ENABLED", False)
     bind, hosts, port = _parse_bind(e)
     public = e.str_("WEB_PUBLIC_URL", "", re.compile(r"(https?://[A-Za-z0-9.\-\[\]:]+)?"))
+    allowed_hosts = _allowed_hosts(e)
     level = e.str_("LOG_LEVEL", "INFO", choices=LOG_LEVELS)
     lock_wait = e.int_("LOCK_WAIT", 60, 0, 900)
     status_json = e.bool_("WEB_STATUS_JSON", True)
@@ -342,6 +360,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         web_hosts=hosts,
         web_port=port,
         web_public_url=public,
+        web_allowed_hosts=allowed_hosts,
         lan_hosts=lan_hosts,
         lan_ssh_key=lan_key,
         lan_known_hosts=lan_known,

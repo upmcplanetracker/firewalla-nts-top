@@ -1,7 +1,7 @@
 # Configuration
 
 All settings are environment variables. Any of them can instead be `<NAME>_FILE=/path` (the file's
-first line is the value). Unknown or invalid values stop the start with the variable name, never
+content is the value). Unknown or invalid values stop the start with the variable name, never
 its value. `ntstop check-config` prints the effective settings.
 
 | Variable | Default | Meaning |
@@ -32,12 +32,17 @@ its value. `ntstop check-config` prints the effective settings.
 | `WEB_ENABLED` | `false` (`true` in the image) | Serve the UI over HTTP (`ntstop web`) |
 | `WEB_BIND` | `localhost:8084` (`*:8084` in the image) | `host:port`; `*` = IPv4 and IPv6 |
 | `WEB_PUBLIC_URL` | derived | Set when behind a proxy that changes the address |
+| `WEB_ALLOWED_HOSTS` | empty | Other names the page may be opened by, comma separated: `nts.example.org`, `*.example.org`. Always allowed: IP addresses, names without a dot, private endings (`.lan`, `.local`, `.home.arpa`, `.internal`, `.home`, `.corp`, `.localdomain`, `.localhost`) and the name in `WEB_PUBLIC_URL`. `*` turns the check off |
 | `TZ` | `UTC` | Display time zone |
 | `LOG_LEVEL` | `INFO` | |
 
 Only the page's own address may connect to the UI. If the page stays blank and the log says
 `refused a connection from the page ...`, open it at the address the log names, or set
 `WEB_PUBLIC_URL` to the one you use.
+
+If the page says it was opened under a name it does not know, add that name to `WEB_ALLOWED_HOSTS`.
+The check stops DNS rebinding: a website that points its own name at this computer, so that your
+browser takes nts-top for a part of that site.
 
 Variables that start like these settings (`FW_`, `CONFIG_`, `WEB_`, ...) but are not one of them
 are listed as `WARNING` lines at startup and by `ntstop check-config`, so a typo such as

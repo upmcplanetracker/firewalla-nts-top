@@ -13,10 +13,16 @@ from __future__ import annotations
 import logging
 import sys
 from datetime import datetime
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from ntstop import __version__, config, origin, startup
 
+if TYPE_CHECKING:
+    from aiohttp import web
+    from aiohttp.typedefs import Handler, Middleware
+
+_MAX_LOGGED_HOSTS = 50  # refused names logged, once each
 HEALTH_DEADLINE = 25.0  # seconds; the image's HEALTHCHECK timeout is 30
 
 # textual-serve's page leaves the keyboard unfocused until the terminal is clicked. Focus
@@ -89,6 +95,32 @@ def _ui_web(_args: list[str]) -> int:
     return 0
 
 
+def _host_guard(cfg: config.Config, log: logging.Logger) -> Middleware:
+    """Refuse every request made under a name that is not this UI's (see :mod:`ntstop.origin`)."""
+    from aiohttp import web  # noqa: PLC0415
+
+    logged: set[str] = set()
+
+    @web.middleware
+    async def guard(request: web.Request, handler: Handler) -> web.StreamResponse:
+        if origin.host_allowed(request.host, cfg.web_public_url, cfg.web_allowed_hosts):
+            return await handler(request)
+        if request.host not in logged and len(logged) < _MAX_LOGGED_HOSTS:
+            logged.add(request.host)
+            log.warning(
+                "refused a request for the name %.200r. If that is this UI's address, add the "
+                "name to WEB_ALLOWED_HOSTS",
+                request.host,
+            )
+        raise web.HTTPForbidden(
+            text="This page was opened under a name it does not know, so it was refused "
+            "(protection against DNS rebinding).\n\nIf the name in your address bar is yours, "
+            "add it to WEB_ALLOWED_HOSTS and restart, or open the page by IP address.\n"
+        )
+
+    return guard
+
+
 def _web(_args: list[str]) -> int:
     cfg = _load(require_ssh=True)
     _logging(cfg.log_level, cfg.tz)
@@ -118,6 +150,7 @@ def _web(_args: list[str]) -> int:
 
         async def _make_app(self) -> web.Application:
             app = await super()._make_app()
+            app.middlewares.append(_host_guard(cfg, log))
             if status is not None:
                 app.router.add_get("/status.json", status)
             return app

@@ -3,6 +3,21 @@
 Breaking changes and security fixes, newest first. For everything else, see the
 [releases](https://github.com/upmcplanetracker/firewalla-nts-top/releases).
 
+## v1.1.0
+
+**Breaking** (web page only)
+
+- **The web page opens only under names it knows:** an IP address, a name without a dot, or a
+  private name such as `nas.lan`. If you open it at a public DNS name (say `nts.example.org`
+  through a reverse proxy), set `WEB_ALLOWED_HOSTS=nts.example.org` or `WEB_PUBLIC_URL` **before**
+  you update. Otherwise the page and `/status.json` answer 403, and the page says what to set.
+
+**Security**
+
+- The check from v1.0.5 could be bypassed with DNS rebinding: a website that points its own name
+  at the LAN address of nts-top counted as nts-top's own page. It could then read the page and,
+  with `CONFIG_EDIT_WEB=on`, change the NTS setup.
+
 ## v1.0.6
 
 No breaking changes, and nothing to change in your Quadlet or compose file.

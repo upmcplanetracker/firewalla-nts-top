@@ -110,3 +110,18 @@ def test_lan_hosts_rejects_bad_entries(make_cfg, tmp_path, value) -> None:
 def test_lan_hosts_need_readable_key_files(make_cfg, tmp_path) -> None:
     with pytest.raises(config.ConfigError, match="LAN_SSH_KEY"):
         make_cfg(LAN_HOSTS="a=eric@h", LAN_SSH_KEY=str(tmp_path / "missing"))
+
+
+def test_web_allowed_hosts(make_cfg) -> None:
+    cfg = make_cfg(WEB_ALLOWED_HOSTS="UI.example, *.p1.example,")
+    assert cfg.web_allowed_hosts == ("ui.example", "*.p1.example")
+    assert make_cfg(WEB_ALLOWED_HOSTS="").web_allowed_hosts == ()
+    assert make_cfg(WEB_ALLOWED_HOSTS="*").web_allowed_hosts == ("*",)
+
+
+@pytest.mark.parametrize(
+    "value", ["http://ui.example", "ui.example:8084", "a b", "*.", "ui.example.", "a.*.b"]
+)
+def test_web_allowed_hosts_rejects(make_cfg, value: str) -> None:
+    with pytest.raises(config.ConfigError, match="WEB_ALLOWED_HOSTS"):
+        make_cfg(WEB_ALLOWED_HOSTS=value)
