@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ntstop"
-version = "0.1.0"
+dynamic = ["version"]
 description = "top-like NTS viewer and env editor for a Firewalla running ntpd-rs."
 readme = "README.md"
 license = "MIT"
@@ -25,6 +25,9 @@ dev = [
 
 [project.scripts]
 ntstop = "ntstop.cli:main"
+
+[tool.hatch.version]
+path = "ntstop/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["ntstop"]

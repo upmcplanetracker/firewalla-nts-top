@@ -31,7 +31,7 @@ podman exec -it firewalla-nts-top ntstop      # terminal UI; or open http://127.
 Optional 4 Hosts view: select another computer on your LAN and press Enter to see its
 `ntp-ctl status` (read-only, one manual pull, its own restricted key): [docs/LAN.md](docs/LAN.md).
 
-Needs the NTS script from the PR that adds `--status --json` (see
+Needs the NTS script v2.1.0 or newer on the Firewalla (see
 [docs/FIREWALLA.md](docs/FIREWALLA.md)). Editing is off until you set `CONFIG_EDIT=on`.
 
 Everything else: [configuration](docs/CONFIG.md) · [Firewalla setup](docs/FIREWALLA.md) ·
