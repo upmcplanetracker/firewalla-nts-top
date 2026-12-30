@@ -19,6 +19,8 @@ its value. `ntstop check-config` prints the effective settings.
 | `POLL_SECONDS` | `60` | `ntp-ctl status` interval, 10-3600 (only while a page is open) |
 | `SETUP_POLL_MINUTES` | `5` | `--status --json` interval, 1-60; also how often [alerts](#alerts) are checked |
 | `OFFSET_WARN_MS` | `5` | Source offset above this is a WARN, 0.1-1000 |
+| `HISTORY_MINUTES` | `5` | Minutes between two points of the [24-hour graph](#24-hour-graph), 0-60. `0` turns it off |
+| `UPDATE_CHECK` | `on` | Ask GitHub once a day for the newest release of the NTS script; **2 Check** then warns if yours is older. Nothing about your setup is sent |
 | `LAN_HOSTS` | empty | Computers for the Hosts view: `label=user@host[:port]`, comma separated; IPv6 as `[addr]`. See [LAN.md](LAN.md) |
 | `LAN_SSH_KEY` | `/run/secrets/lan_ssh_key` | Dedicated private key for those computers (required when `LAN_HOSTS` is set) |
 | `LAN_KNOWN_HOSTS` | `/run/secrets/lan_known_hosts` | Pinned host keys for them (checked strictly; required when `LAN_HOSTS` is set) |
@@ -53,6 +55,16 @@ browser takes nts-top for a part of that site.
 Variables that start like these settings (`FW_`, `CONFIG_`, `WEB_`, ...) but are not one of them
 are listed as `WARNING` lines at startup and by `ntstop check-config`, so a typo such as
 `CONFIG_EDITS=on` does not go unnoticed.
+
+## 24-hour graph
+
+**5 Day** shows how far the Firewalla's clock was off over the last 24 hours: the median of its
+sources' offsets, up or down from a zero line. Yellow is more than `OFFSET_WARN_MS`, and a red `×`
+means the clock was not synchronized or the Firewalla did not answer.
+
+`ntstop web` measures every `HISTORY_MINUTES`, also while no page is open (one `ntp-ctl status` over
+SSH). The points are kept in the container's `/tmp`, so the graph starts over when the container
+restarts.
 
 ## Alerts
 

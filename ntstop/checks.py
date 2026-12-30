@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ntstop.model import SUPPORTED_API, CheckRow, NtpStatus, SetupStatus
+from ntstop.release import version_key
 
 MIN_SOURCES = 3  # fewer reachable sources than this is a warning
 LOW_COOKIES = 3
@@ -33,9 +34,11 @@ def build(
     prev_nak: int | None = None,
     ntp_error: str = "",
     setup_error: str = "",
+    newest_script: str = "",
 ) -> list[CheckRow]:
     """All Check rows for the latest measurements (either side may be missing).
 
+    ``newest_script`` is the newest release of the NTS script, if that is known.
     ``ntp_error`` / ``setup_error`` say why the latest call failed. With an older answer still at
     hand its rows are shown, but a FAIL row says they are old."""
     rows: list[CheckRow] = []
@@ -74,6 +77,7 @@ def build(
                     "" if setup.api == SUPPORTED_API else "Update nts-top or the script.",
                 )
             )
+        add(_script_version(setup, newest_script))
         add(_daemon(setup))
         add(_version(setup))
         add(_env(setup))
@@ -149,6 +153,26 @@ def _daemon(s: SetupStatus) -> CheckRow:
         )
     return CheckRow(
         "daemon", "ntpd-rs running", "pass", f"{s.daemon_unit}, up {_age(s.daemon_age_s)}"
+    )
+
+
+def _script_version(s: SetupStatus, newest: str) -> CheckRow:
+    title = "NTS script version"
+    have, latest = version_key(s.script_version), version_key(newest)
+    shown = s.script_version or "older than 2.3.4"
+    if latest is None:
+        return CheckRow("script-version", title, "info", shown)
+    if have is not None and have >= latest:
+        return CheckRow("script-version", title, "pass", f"{shown}, the newest")
+    return CheckRow(
+        "script-version",
+        title,
+        "warn",
+        f"{shown}; {newest} is out",
+        "On the Firewalla: run the script with --self-update, then without options."
+        if "self-update" in s.features
+        else "Install it again as in the Quick start of ntpd-rs-nts-for-firewalla. "
+        "Your server list is kept.",
     )
 
 

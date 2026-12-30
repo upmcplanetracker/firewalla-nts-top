@@ -2,9 +2,9 @@
 
 A small dashboard and editor for the NTS time setup from
 [ntpd-rs-nts-for-firewalla](https://github.com/upmcplanetracker/ntpd-rs-nts-for-firewalla).
-It shows `ntp-ctl status` live while a page is open, checks that the setup is healthy, and lets
-you edit `ntpd-rs.env` in a menu and apply it. It can also send you an alert when the time setup
-breaks. Terminal or browser, same app as
+It shows `ntp-ctl status` live while a page is open and the clock's offset over the last 24 hours,
+checks that the setup is healthy, and lets you edit `ntpd-rs.env` in a menu and apply it. It can
+also send you an alert when the time setup breaks. Terminal or browser, same app as
 [firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop).
 
 ![screenshot](docs/screenshot.svg)
@@ -29,7 +29,7 @@ systemctl --user daemon-reload && systemctl --user start firewalla-nts-top
 podman exec -it firewalla-nts-top ntstop      # terminal UI; or open http://127.0.0.1:8084
 ```
 
-Optional 4 Hosts view: select another computer on your LAN and press Enter to see its
+Optional **4 Hosts** view: select another computer on your LAN and press Enter to see its
 `ntp-ctl status` (read-only, one manual pull, its own restricted key): [docs/LAN.md](docs/LAN.md).
 
 Needs the NTS script v2.1.0 or newer on the Firewalla (see

@@ -37,7 +37,7 @@ LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 # Variables with these prefixes are this program's; one it does not read is probably a typo.
 OWN_PREFIXES = (
     "FW_", "NTS_", "NTP_", "POLL_", "SETUP_", "OFFSET_", "CONFIG_", "APPLY_", "ENV_",
-    "WEB_", "LAN_", "SSH_", "LOCK_", "LOG_", "HEALTH_", "NOTIFY_",
+    "WEB_", "LAN_", "SSH_", "LOCK_", "LOG_", "HEALTH_", "NOTIFY_", "HISTORY_", "UPDATE_",
 )  # fmt: skip
 # Set by the image or the launcher, not by the user.
 INTERNAL_VARS = frozenset({"NTSTOP_BUILD_REF", "NTSTOP_BUILD_SHA", "NTSTOP_WEB"})
@@ -112,6 +112,8 @@ class Config:
     lan_known_hosts: Path = Path("/run/secrets/lan_known_hosts")
     lan_ntp_ctl: str = "ntp-ctl"
     # Misc
+    history_minutes: int = 5  # between two points of the 24-hour graph; 0 = off
+    update_check: bool = True  # ask GitHub for the newest release of the NTS script
     lock_wait: int = 60  # seconds the NTS script may wait for its lock on a save
     web_status_json: bool = True
     unknown_vars: tuple[str, ...] = ()  # names with our prefixes that nothing reads (typos)
@@ -390,6 +392,8 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         lan_ssh_key=lan_key,
         lan_known_hosts=lan_known,
         lan_ntp_ctl=lan_ntp_ctl,
+        history_minutes=e.int_("HISTORY_MINUTES", 5, 0, 60),
+        update_check=e.bool_("UPDATE_CHECK", True),
         log_level=level,
         lock_wait=lock_wait,
         web_status_json=status_json,

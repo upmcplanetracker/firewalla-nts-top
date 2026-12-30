@@ -119,3 +119,10 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] tests for each; run with a real web server and a local receiver
 - [x] docs, CHANGELOG.md, version
 - [x] PR -> `main`
+
+## N. Offset history and script version (branch `feat/offset-history-and-script-version`)
+- [x] record the median offset in the web server, one file for all pages
+- [x] 5 Day: graph, times, summary
+- [x] Check row: NTS script version against the newest release, asked once a day
+- [x] tests, docs, CHANGELOG.md, version 1.3.0
+- [x] PR -> `main`

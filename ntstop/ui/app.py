@@ -18,7 +18,7 @@ from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.widgets import ContentSwitcher, DataTable, Static
 
-from ntstop import __version__, checks, envfile, fields
+from ntstop import __version__, checks, envfile, fields, history, release
 from ntstop.config import Config
 from ntstop.draft import DraftStore
 from ntstop.envfile import ARRAYS, SCALARS, EnvDoc, EnvEditError
@@ -34,11 +34,17 @@ from ntstop.ui.modals import (
     RunModal,
     TextModal,
 )
-from ntstop.ui.widgets import KeyBar, flow
+from ntstop.ui.widgets import DayGraph, KeyBar, flow
 
 log = logging.getLogger("ntstop.ui")
 
-VIEWS = {"status": "1 Status", "check": "2 Check", "config": "3 Config", "lan": "4 Hosts"}
+VIEWS = {
+    "status": "1 Status",
+    "check": "2 Check",
+    "config": "3 Config",
+    "lan": "4 Hosts",
+    "day": "5 Day",
+}
 LEVEL_STYLE = {"pass": "bold green", "warn": "bold yellow", "fail": "bold red", "info": "dim"}
 LEVEL_MARK = {"pass": "PASS", "warn": "WARN", "fail": "FAIL", "info": "info"}
 ARRAY_TITLE = {
@@ -52,7 +58,13 @@ ARRAY_HINT = {
     "NTPD_RS_NTS_POOLS": "address[:count[:srv|nosrv]]   e.g. srv.sectime.org.",
     "NTPD_RS_INTERCEPT_EXEMPT": "MAC, IP or IP/prefix whose NTP is not redirected",
 }
-FOCUS_TABLE = {"status": "#sources", "check": "#checks", "config": "#cfg", "lan": "#lantable"}
+FOCUS_TABLE = {
+    "status": "#sources",
+    "check": "#checks",
+    "config": "#cfg",
+    "lan": "#lantable",
+    "day": "#day",
+}
 LINKS = (
     ("GitHub", "https://github.com/upmcplanetracker/firewalla-nts-top"),
     ("Statime", "https://trifectatech.org/projects/statime/"),
@@ -63,8 +75,9 @@ SETUP_RETRY = 60.0  # seconds until a failed --status is tried again
 SPARK = "▁▂▃▄▅▆▇█"
 LINKS_MIN_WIDTH = 70  # below this the links are hidden so they never squeeze the status line
 HELP = """\
-VIEWS            1 Status   2 Check   3 Config   4 Hosts   ? this help   q quit
+VIEWS            1 Status   2 Check   3 Config   4 Hosts   5 Day   ? this help   q quit
 STATUS           Trend = the last offsets of each source; (+n) = growth since the last poll
+DAY              The clock's offset over 24 hours, measured every HISTORY_MINUTES
 ALL VIEWS        r refresh now (opens a log; keys are locked until it finishes)
                  p pause / resume polling (the bottom bar stays lit while paused)
                  v run --verify-sources on the Firewalla (read-only; shows dead servers)
@@ -88,7 +101,10 @@ WHAT RUNS WHERE (all over SSH as the Firewalla user, nothing is installed there)
   Save                   the script's --install-env with the hash of the file you edited:
                          refused if the file changed meanwhile; a backup is kept first.
 
-Polling happens only while this page is open. Several open pages share one answer for 15 s.
+  every HISTORY_MINUTES  ntp-ctl status for the Day view, also while no page is open
+  once a day             asks GitHub (not the Firewalla) for the NTS script's newest version
+
+Other polling happens only while this page is open. Several open pages share one answer for 15 s.
 """
 
 
@@ -151,6 +167,7 @@ class NtsTopApp(App[None]):
     #checks { height: 1fr; }
     #hint { height: auto; min-height: 2; padding: 0 1; color: $text-muted; }
     #cfg { height: 1fr; }
+    #day { height: 1fr; padding: 0 1; }
     #cfgnote { height: auto; min-height: 1; padding: 0 1; }
     .dialog { width: 80; max-width: 95%; height: auto; max-height: 90%; border: round $accent;
               background: $surface; padding: 1 2; }
@@ -165,6 +182,7 @@ class NtsTopApp(App[None]):
         Binding("2", "view('check')", "Check"),
         Binding("3", "view('config')", "Config"),
         Binding("4", "view('lan')", "Hosts"),
+        Binding("5", "view('day')", "Day"),
         Binding("l,enter", "lan_pull", "Pull", key_display="Enter"),
         Binding("r", "refresh", "Refresh"),
         Binding("p", "pause", "Pause"),
@@ -211,6 +229,7 @@ class NtsTopApp(App[None]):
         self.setup: SetupStatus | None = None
         self.ntp_error = ""
         self.setup_error = ""
+        self.newest_script = ""  # the newest release of the NTS script, if known
         self.prev_nak: int | None = None
         self.paused = False
         self.last_poll = 0.0
@@ -255,6 +274,8 @@ class NtsTopApp(App[None]):
             with Vertical(id="lan", classes="pane"):
                 yield DataTable(id="lantable", cursor_type="row", zebra_stripes=True)
                 yield Static(id="lannote")
+            with Vertical(id="daypane", classes="pane"):
+                yield DayGraph(id="day")
         yield KeyBar(id="keys")
 
     def on_mount(self) -> None:
@@ -378,13 +399,13 @@ class NtsTopApp(App[None]):
     def action_view(self, view: str) -> None:
         """Switch the visible pane."""
         self.view = view
-        self._q(ContentSwitcher).current = view
+        self._q(ContentSwitcher).current = "daypane" if view == "day" else view
         self._draw_views()
         self.refresh_bindings()
         # focus the visible table: focus would otherwise stay on a hidden one and eat Enter
-        self._q(
-            {"status": "#sources", "check": "#checks", "config": "#cfg", "lan": "#lantable"}[view]
-        ).focus()
+        self._q(FOCUS_TABLE[view]).focus()
+        if view == "day":
+            self._draw_day()
         if view == "config":
             if self.can_edit and self.doc is None:  # also after a failed load: try again
                 self.env_error = ""
@@ -486,6 +507,7 @@ class NtsTopApp(App[None]):
             self._record(result)
         self._draw_status()
         self._draw_checks()
+        self._draw_day()
         if result is not None:
             self.prev_nak = sum(s.counters.get("NTS NAK", 0) for s in result.servers)
         self._draw_head()
@@ -509,6 +531,7 @@ class NtsTopApp(App[None]):
     def _poll_setup(self) -> None:
         result: SetupStatus | None = None
         error = ""
+        self.newest_script = release.newest_script(self.cfg)
         try:
             result = self.fw.setup_status()
         except FwError as exc:
@@ -634,6 +657,14 @@ class NtsTopApp(App[None]):
                 str(other),
             )
 
+    def _draw_day(self) -> None:
+        if self.view != "day":
+            return
+        points = history.History(self.cfg.run_dir).load()
+        self._q(DayGraph).show(
+            points, self.cfg.tz, self.cfg.offset_warn_ms, self.cfg.history_minutes
+        )
+
     def _draw_checks(self) -> None:
         table = self._q("#checks", DataTable)
         keep = table.cursor_row
@@ -644,6 +675,7 @@ class NtsTopApp(App[None]):
             prev_nak=self.prev_nak,
             ntp_error=self.ntp_error,
             setup_error=self.setup_error,
+            newest_script=self.newest_script,
         )
         self._check_rows = rows
         table.clear()

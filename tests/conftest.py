@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ntstop import config
+from ntstop import config, history
 from ntstop.config import Config
 from ntstop.fw import Firewalla
 from ntstop.remote import Remote
@@ -89,6 +89,14 @@ def _exe(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
+@pytest.fixture(autouse=True)
+def recorders(monkeypatch: pytest.MonkeyPatch) -> list[history.Recorder]:
+    """No recorder thread of ``ntstop web`` outlives its test; the ones it started are listed."""
+    started: list[history.Recorder] = []
+    monkeypatch.setattr(history.Recorder, "start", started.append)
+    return started
+
+
 class FakeFw:
     """The fake Firewalla's state directory plus a ready :class:`Firewalla` client."""
 
@@ -140,6 +148,7 @@ def fake_fw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeFw:
         "NTP_CTL_CONFIG": str(tmp_path / "ntp.toml"),
         "TZ": "UTC",
         "CONFIG_EDIT": "on",
+        "UPDATE_CHECK": "on",
     }
     cfg = config.load(env)
     object.__setattr__(cfg, "run_dir", tmp_path / "run")

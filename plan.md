@@ -345,3 +345,17 @@ servers.
 **Found by the tests on the way:** `_setup_done` checked only `is_running`, which is still true for a
 moment after the screens are gone, so a late answer raised `NoMatches`. All worker answers now go
 through `_can_draw`.
+
+## 24. Offset history and script version (Dec 30 2026, branch `feat/offset-history-and-script-version`, v1.3.0)
+
+**24-hour graph.** The Status view's Trend only knows what was measured while the page was open.
+
+- Recorded by the web server, like the alerts, so it is there when a page opens. A page's own
+  measurements are not added: one writer, no locking.
+- The median of the sources' offsets: ntpd-rs steers by agreement, so one bad server is no error of
+  the clock. The largest offset is already in Check and `/status.json`.
+- In `/tmp` like the drafts: no volume to set up. Cost: it starts over after a restart.
+
+**Script version.** The NTS script reports `script_version` since 2.3.4. Asking GitHub once a day keeps
+the comparison right without a release of nts-top for every release of the script. A failed question
+is asked again after an hour, and never delays or fails a page.

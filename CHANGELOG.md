@@ -3,6 +3,20 @@
 Breaking changes and security fixes, newest first. For everything else, see the
 [releases](https://github.com/upmcplanetracker/firewalla-nts-top/releases).
 
+## v1.3.0
+
+No breaking changes, and nothing to change in your Quadlet or compose file. Two things now happen
+without an open page; both can be turned off.
+
+**New**
+
+- **5 Day: the clock's offset over the last 24 hours** as a graph. nts-top now runs `ntp-ctl status`
+  every 5 minutes for it, also while no page is open. `HISTORY_MINUTES=0` turns it off.
+- **2 Check warns when the NTS script on the Firewalla is outdated.** For that, nts-top asks GitHub
+  once a day which release is the newest. `UPDATE_CHECK=off` turns it off. The script reports its
+  version since 2.3.4; an older one shows as "older than 2.3.4".
+- `/status.json` has `script_version`.
+
 ## v1.2.2
 
 No breaking changes, and the app works as before.
