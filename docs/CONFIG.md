@@ -12,21 +12,21 @@ its value. `ntstop check-config` prints the effective settings.
 | `FW_NAME` | `Firewalla` | Label in the header |
 | `FW_SSH_KEY` | `/run/secrets/fw_ssh_key` | Private key. Must be a non-empty, readable file, as must every key and known_hosts file here: a missing bind-mount source (Docker mounts a directory) stops the start |
 | `FW_KNOWN_HOSTS` | `/run/secrets/fw_known_hosts` | Pinned host key file (checked strictly) |
-| `SSH_CONNECT_TIMEOUT` | `10` | Seconds |
+| `SSH_CONNECT_TIMEOUT` | `10` | Seconds, 1-120 |
 | `NTS_SCRIPT` | `/home/pi/.firewalla/config/post_main.d/install_and_enforce_ntpd-rs.sh` | Script path on the Firewalla |
 | `NTS_ENV_FILE` | `/home/pi/.firewalla/config/ntpd-rs.env` | Env file the script reads |
 | `NTP_CTL_CONFIG` | `/etc/ntpd-rs/ntp.toml` | Passed to `ntp-ctl --config` |
 | `POLL_SECONDS` | `60` | `ntp-ctl status` interval, 10-3600 (only while a page is open) |
 | `SETUP_POLL_MINUTES` | `5` | `--status --json` interval, 1-60; also how often [alerts](#alerts) are checked |
-| `OFFSET_WARN_MS` | `5` | Source offset above this is a WARN |
+| `OFFSET_WARN_MS` | `5` | Source offset above this is a WARN, 0.1-1000 |
 | `LAN_HOSTS` | empty | Computers for the Hosts view: `label=user@host[:port]`, comma separated; IPv6 as `[addr]`. See [LAN.md](LAN.md) |
 | `LAN_SSH_KEY` | `/run/secrets/lan_ssh_key` | Dedicated private key for those computers (required when `LAN_HOSTS` is set) |
 | `LAN_KNOWN_HOSTS` | `/run/secrets/lan_known_hosts` | Pinned host keys for them (checked strictly; required when `LAN_HOSTS` is set) |
 | `LAN_NTP_CTL` | `ntp-ctl` | Command run there as `<LAN_NTP_CTL> status` |
 | `CONFIG_EDIT` | `off` | Allow editing in the terminal UI |
 | `CONFIG_EDIT_WEB` | `off` | Also allow editing in the browser (needs `CONFIG_EDIT=on`) |
-| `APPLY_TIMEOUT` | `1200` | Seconds nts-top watches a save/apply/verify run. A save keeps running on the Firewalla after that (or after the page closes); the script itself may wait up to 15 min for its lock |
-| `ENV_BACKUPS_SHOWN` | `10` | Backups listed for restore |
+| `APPLY_TIMEOUT` | `1200` | Seconds nts-top watches a save/apply/verify run, 30-1800. A save keeps running on the Firewalla after that (or after the page closes); the script itself may wait up to 15 min for its lock |
+| `ENV_BACKUPS_SHOWN` | `10` | Backups listed for restore, 1-50 |
 | `LOCK_WAIT` | `60` | Seconds the NTS script may wait for another run of itself on a save, 0-900 (needs a script with `--lock-wait`; older ones wait their own 15 min) |
 | `WEB_STATUS_JSON` | `on` | Serve `/status.json` next to the web UI (below) |
 | `WEB_ENABLED` | `false` (`true` in the image) | Serve the UI over HTTP (`ntstop web`) |
@@ -40,7 +40,7 @@ its value. `ntstop check-config` prints the effective settings.
 | `NOTIFY_AFTER_MINUTES` | `15` | How long a problem must last before it is sent, 0-1440 |
 | `NOTIFY_COOLDOWN_HOURS` | `6` | A problem that lasts is sent again after this time, 1-168 |
 | `TZ` | `UTC` | Display time zone |
-| `LOG_LEVEL` | `INFO` | |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 
 Only the page's own address may connect to the UI. If the page stays blank and the log says
 `refused a connection from the page ...`, open it at the address the log names, or set
@@ -99,10 +99,10 @@ gethomepage `services.yaml` example:
 
 ```yaml
 - NTS time:
-    href: http://192.168.1.39:8084
+    href: http://192.168.1.10:8084
     widget:
       type: customapi
-      url: http://192.168.1.39:8084/status.json
+      url: http://192.168.1.10:8084/status.json
       mappings:
         - field: state
           label: State

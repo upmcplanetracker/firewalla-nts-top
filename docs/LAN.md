@@ -16,9 +16,9 @@ open afterwards. The "Last pull" column shows how the last pull in this session 
    The user must be allowed to run `ntp-ctl status` (for ntpd-rs, usually membership of the
    group that owns its observation socket).
 3. **Pin the host keys** and compare the fingerprints with each computer before you trust them:
-   `ssh-keyscan -t ed25519 192.168.1.39 192.168.1.40 > ~/.config/firewalla-nts-top/lan_known_hosts`
+   `ssh-keyscan -t ed25519 192.168.1.10 192.168.1.11 > ~/.config/firewalla-nts-top/lan_known_hosts`
 4. **Configure and mount** (the Quadlet and compose file have the lines, commented out):
-   `LAN_HOSTS=pihole1=eric@192.168.1.39,pihole2=eric@192.168.1.40`
+   `LAN_HOSTS=server=user@192.168.1.10,desktop=user@192.168.1.11`
 
 Only the public key leaves the container's host; no private keys are copied between computers
 and no passwords are used (`BatchMode`, key-only, strict host-key checking).

@@ -3,6 +3,12 @@
 Breaking changes and security fixes, newest first. For everything else, see the
 [releases](https://github.com/upmcplanetracker/firewalla-nts-top/releases).
 
+## v1.2.2
+
+No breaking changes, and the app works as before.
+
+- The docs give the allowed range of every number, and the examples use neutral names and addresses.
+
 ## v1.2.1
 
 No breaking changes, and the app works as before.

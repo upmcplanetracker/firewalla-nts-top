@@ -37,7 +37,7 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] web launcher in `cli.py` (port 8084), healthcheck
 - [x] CI (test on PR, image on `v*`), CodeQL weekly, Dependabot
 - [x] README (short), docs/CONFIG.md, FIREWALLA.md, ARCHITECTURE.md, SECURITY.md, screenshot.svg
-- [ ] PR -> `main`
+- [x] PR -> `main`
 
 ## C. Manual check on the Firewalla (Eric)
 - [ ] Merge A, update the script on the Firewalla, `sudo <script> --status --json | jq .`
@@ -61,7 +61,7 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] ui: workers never crash the app; reconcile after install; snapshot check; confirms; backups best effort
 - [x] cli: healthcheck deadline; APPLY_TIMEOUT default 1200 (only limits watching)
 - [x] tests for each; docs
-- [ ] PR -> `main`
+- [x] PR -> `main`
 
 ## F. Improvements (plan.md section 16, branch `feat/improvements`)
 - [x] history ring + Trend sparkline; Received/NAK deltas
@@ -86,27 +86,27 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] fw: backup pattern from `NTS_ENV_FILE`; checks: last save needs `installed`
 - [x] CI on the Dockerfile's Python; `.env.example`
 - [x] tests for each
-- [ ] PR -> `main`
+- [x] PR -> `main`
 
 ## I. Third boundary audit (plan.md section 19, branch `fix/boundary-hardening-3`)
 - [x] ui: run dialog locked until the env file is re-read
 - [x] draft: unsaved edits survive the page; offer, version check, discard
 - [x] config: key and known_hosts must be non-empty regular files
 - [x] tests for each; end-to-end run through `ntstop web`
-- [ ] PR -> `main`
+- [x] PR -> `main`
 
 ## J. Security review (plan.md section 20, branch `fix/websocket-origin`)
 - [x] websocket origin check, reproduction, tests
 - [x] actions pinned by commit
 - [x] docs, CHANGELOG.md, version
-- [ ] PR -> `main`
+- [x] PR -> `main`
 
 ## K. Zombie processes (plan.md section 21, branch `fix/zombie-processes`)
 - [x] find out which kind, reproduction with a real sshd
 - [x] `tini` as PID 1
 - [x] regression test, control, image test in CI and before a release
 - [x] docs, CHANGELOG.md, version
-- [ ] PR -> `main`
+- [x] PR -> `main`
 
 ## L. DNS rebinding (plan.md section 22, PR #18)
 - [x] host check, `WEB_ALLOWED_HOSTS`, tests, docs, version
@@ -118,4 +118,4 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] alerts: conditions, hold / cooldown / resolved, ntfy and webhook, `ntstop test-alert`
 - [x] tests for each; run with a real web server and a local receiver
 - [x] docs, CHANGELOG.md, version
-- [ ] PR -> `main`
+- [x] PR -> `main`
