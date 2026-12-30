@@ -142,13 +142,15 @@ def _web(_args: list[str]) -> int:
         log.error("no usable WEB_BIND address")
         return 2
 
-    from ntstop import alerts  # noqa: PLC0415
+    from ntstop import alerts, history  # noqa: PLC0415
     from ntstop.summary import StatusService, json_handler  # noqa: PLC0415
 
     service = StatusService(cfg)
     status = json_handler(service) if cfg.web_status_json else None
     if cfg.notify_url:
         alerts.Watcher(cfg, service).start()
+    if cfg.history_minutes:
+        history.Recorder(cfg, service.fw).start()
 
     limit = sessions.SessionLimit(cfg.web_max_sessions)
 

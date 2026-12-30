@@ -193,6 +193,7 @@ class SetupStatus:
     api: int = 0
     now: int = 0
     script: str = ""
+    script_version: str = ""  # since 2.3.4 of the NTS script
     package_installed: bool = False
     package_version: str = ""
     daemon_kind: str = ""
@@ -235,6 +236,7 @@ class SetupStatus:
             api=_int(d.get("api")),
             now=_int(d.get("now")),
             script=str(d.get("script") or ""),
+            script_version=str(d.get("script_version") or ""),
             package_installed=bool(pkg.get("installed")),
             package_version=str(pkg.get("version") or ""),
             daemon_kind=str(dm.get("kind") or ""),

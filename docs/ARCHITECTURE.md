@@ -12,6 +12,10 @@ browser / terminal --> nts-top (one process per page) --SSH--> Firewalla
 - **Alerts** (off by default): a thread of the web server measures every `SETUP_POLL_MINUTES`, also
   with no page open, and sends what has lasted `NOTIFY_AFTER_MINUTES`. Something that could not be
   measured counts neither as a problem nor as solved.
+- **24-hour graph**: another thread of the web server measures every `HISTORY_MINUTES` and appends
+  the median offset to `/tmp/ntstop/offsets.txt`, which every page reads. Older than a day is dropped.
+- **Newest NTS script**: at most once a day, one page or `/status.json` asks GitHub's API for the
+  latest release and leaves the answer in `/tmp/ntstop` for the others.
 - **Status**: `ntp-ctl status` every `POLL_SECONDS`, parsed tolerantly (unknown lines are ignored).
 - **Check**: PASS/WARN/FAIL rows built from `ntp-ctl status` and the script's `--status --json`
   (package, daemon, env file, applied or pending, intercept rules, competing time services).
@@ -31,7 +35,7 @@ browser / terminal --> nts-top (one process per page) --SSH--> Firewalla
   page that made them is gone (closed tab, suspended phone, dropped terminal), the next one that
   opens the Config view offers them back, unless the env file has changed since. `/tmp` is a
   tmpfs, so a container restart or auto-update still loses them.
-- **History**: the Status view keeps the last 60 offsets per source in memory (a Trend column)
+- **Trend**: the Status view keeps the last 60 offsets per source in memory (a Trend column)
   and shows how much each listener counter grew since the previous measurement.
 - **`/status.json`** and `healthcheck --strict`: one summary of the same measurements for
   dashboards and monitors (docs/CONFIG.md).

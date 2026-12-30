@@ -17,7 +17,7 @@ from typing import Any
 
 from aiohttp import web
 
-from ntstop import __version__, checks
+from ntstop import __version__, checks, release
 from ntstop.config import Config
 from ntstop.fw import CACHE_TTL, Firewalla, FwError
 from ntstop.model import NtpStatus, SetupStatus
@@ -42,6 +42,7 @@ def build(
     *,
     ntp_error: str = "",
     setup_error: str = "",
+    newest_script: str = "",
     now: float | None = None,
 ) -> dict[str, Any]:
     """The ``/status.json`` document (pure; ``now`` is the epoch for the timestamp)."""
@@ -51,6 +52,7 @@ def build(
         offset_warn_ms=cfg.offset_warn_ms,
         ntp_error=ntp_error,
         setup_error=setup_error,
+        newest_script=newest_script,
     )
     counts = {level: sum(r.level == level for r in rows) for level in ("pass", "warn", "fail")}
     doc: dict[str, Any] = {
@@ -88,6 +90,7 @@ def build(
         )
     if setup is not None:
         doc.update(
+            script_version=setup.script_version or None,
             daemon_active=setup.daemon_active,
             ntpd_rs_version=setup.package_version,
             env_valid=setup.env_valid,
@@ -135,7 +138,14 @@ class StatusService:
     def snapshot(self) -> dict[str, Any]:
         """The current ``/status.json`` document (blocking: run it off the event loop)."""
         m = self.measure()
-        return build(self.cfg, m.ntp, m.setup, ntp_error=m.ntp_error, setup_error=m.setup_error)
+        return build(
+            self.cfg,
+            m.ntp,
+            m.setup,
+            ntp_error=m.ntp_error,
+            setup_error=m.setup_error,
+            newest_script=release.newest_script(self.cfg),
+        )
 
     def measure(self, max_setup_age: float | None = None) -> Measured:
         """The current state (blocking). ``max_setup_age``: seconds an answer of the script's
