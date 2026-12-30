@@ -93,7 +93,11 @@ def _exe(path: Path, body: str) -> None:
 def recorders(monkeypatch: pytest.MonkeyPatch) -> list[history.Recorder]:
     """No recorder thread of ``ntstop web`` outlives its test; the ones it started are listed."""
     started: list[history.Recorder] = []
-    monkeypatch.setattr(history.Recorder, "start", lambda self: started.append(self))
+
+    def start(self: history.Recorder) -> None:
+        started.append(self)
+
+    monkeypatch.setattr(history.Recorder, "start", start)
     return started
 
 
