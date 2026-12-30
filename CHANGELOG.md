@@ -3,6 +3,13 @@
 Breaking changes and security fixes, newest first. For everything else, see the
 [releases](https://github.com/upmcplanetracker/firewalla-nts-top/releases).
 
+## v1.2.1
+
+No breaking changes, and the app works as before.
+
+- A weekly Trivy scan of the dependencies and the image now runs on GitHub, so new vulnerabilities are
+  noticed between releases.
+
 ## v1.2.0
 
 No breaking changes, and nothing to change in your Quadlet or compose file.
