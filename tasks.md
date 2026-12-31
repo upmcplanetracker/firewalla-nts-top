@@ -137,3 +137,8 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] "tomorrow" / "yesterday" in the notice and the summary
 - [x] tests across midnight, New Year and time zones, CHANGELOG.md, version 1.3.2
 - [x] PR -> `main`
+
+## Q. README pictures (branch `docs/new-screenshots`)
+- [x] new pictures from v1.3.2 with made-up data: Status, Day, Check, Config
+- [x] docs compared with the code: settings, `/status.json` fields, views
+- [x] PR -> `main` (docs only, no version)

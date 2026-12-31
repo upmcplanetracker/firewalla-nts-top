@@ -3,7 +3,8 @@
 1. **NTS script.** Install v2.1.0 or newer of
    [install_and_enforce_ntpd-rs.sh](https://github.com/upmcplanetracker/ntpd-rs-nts-for-firewalla),
    which has `--status --json`, `--validate`, `--install-env` (the machine interface, API 1).
-   nts-top shows "script too old" on the Check view until then.
+   nts-top shows "script too old" on the Check view until then. From v2.3.4 the script also reports
+   its version, and **2 Check** warns when there is a newer one.
 2. **SSH key.** Create a dedicated key, add its public half to the Firewalla user's
    `authorized_keys`, and save the host key: `ssh-keyscan -t ed25519 <firewalla-ip>`
    (compare the fingerprint with the Firewalla before you trust it). Limit the key to this
