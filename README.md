@@ -7,7 +7,7 @@ checks that the setup is healthy, and lets you edit `ntpd-rs.env` in a menu and 
 also send you an alert when the time setup breaks. Terminal or browser, same app as
 [firewalla-unbound-blocktop](https://github.com/upmcplanetracker/firewalla-unbound-blocktop).
 
-![screenshot](docs/screenshot.svg)
+![Status view: each time source, and what the Firewalla serves](docs/screenshot.svg)
 
 Thanks to the [ntpd-rs](https://github.com/pendulum-project/ntpd-rs) developers, whose time
 daemon does the real work.
@@ -17,6 +17,25 @@ daemon does the real work.
 
 I do this as a hobby. It is not for sale, I will never make money from it, and you don't need to
 thank me.
+
+## Views
+
+`1` Status · `2` Check · `3` Config · `4` Hosts · `5` Day · `?` Help
+
+**`5` Day** shows how far the Firewalla's clock was off over the last 24 hours:
+
+![Day view: the clock's offset over 24 hours](docs/screenshot-day.svg)
+
+<details>
+<summary>Check and Config</summary>
+
+![Check view: PASS, WARN or FAIL for each part of the setup](docs/screenshot-check.svg)
+
+![Config view: the entries of ntpd-rs.env](docs/screenshot-config.svg)
+
+</details>
+
+The pictures show made-up data.
 
 ## Quick start
 

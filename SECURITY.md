@@ -13,5 +13,7 @@
 - Logs never contain the env file's contents, the path of `NOTIFY_URL` or its token.
 - Alerts go only to `NOTIFY_URL`. They name the problem, which can include an SSH error with the
   Firewalla's address. Redirects are not followed, so the token stays with that server.
+- Once a day nts-top asks GitHub for the newest release of the NTS script. Nothing about your setup is
+  sent; `UPDATE_CHECK=off` turns it off.
 
 Report problems through GitHub's private vulnerability reporting for this repository.

@@ -103,8 +103,10 @@ The webhook body is `{"key", "title", "message", "state": "firing" or "resolved"
   `HealthCmd`). `ntstop healthcheck --strict` is also unhealthy when the Firewalla is not
   synchronized or fewer than 3 sources answer; use it as the `HealthCmd` if you want that.
 - `GET /status.json` (same port and the same "no login" rule as the page): `ok`, `state`,
-  `synchronized`, `stratum`, `sources`, `reachable`, `worst_offset_ms`, `skew_s`, `rtt_ms`,
-  `clients_served`, Check counts and the WARN/FAIL rows. Always `200`; with `?strict=1` it
+  `synchronized`, `stratum`, `sources`, `reachable`, `nts_sources`, `worst_offset_ms`, `skew_s`,
+  `rtt_ms`, `clients_served`, `script_version`, `ntpd_rs_version`, `daemon_active`, `env_valid`,
+  `pending_apply`, `checks` (counts) and `problems` (the WARN/FAIL rows), plus `name`,
+  `host`, `time` and `version`. What could not be measured is missing. Always `200`; with `?strict=1` it
   answers `503` when `ok` is false (for uptime monitors). It uses the shared `ntp-ctl` answer
   and runs the script's `--status` at most every `SETUP_POLL_MINUTES`.
 
