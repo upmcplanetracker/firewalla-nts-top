@@ -126,3 +126,9 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] Check row: NTS script version against the newest release, asked once a day
 - [x] tests, docs, CHANGELOG.md, version 1.3.0
 - [x] PR -> `main`
+
+## O. Too little data for the graph (plan.md section 25, branch `feat/day-graph-not-enough-data`)
+- [x] notice above the graph, with the time when there is enough data
+- [x] summary: since when, while the day is not complete
+- [x] tests, docs, CHANGELOG.md, version 1.3.1
+- [x] PR -> `main`
