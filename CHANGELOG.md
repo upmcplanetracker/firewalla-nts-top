@@ -3,6 +3,13 @@
 Breaking changes and security fixes, newest first. For everything else, see the
 [releases](https://github.com/upmcplanetracker/firewalla-nts-top/releases).
 
+## v1.3.2
+
+No breaking changes, and nothing to change in your Quadlet or compose file.
+
+- **5 Day names the day of a time that is not today**: "ready about 02:02 tomorrow", "since 22:10
+  yesterday".
+
 ## v1.3.1
 
 No breaking changes, and nothing to change in your Quadlet or compose file.
