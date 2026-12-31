@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import statistics
 import tempfile
@@ -31,6 +32,7 @@ from ntstop.model import NtpStatus
 log = logging.getLogger(__name__)
 
 SPAN = 86400.0  # seconds shown and kept
+ENOUGH = 21600.0  # seconds of measurements (6 hours) from which on the graph says something
 FIRST_POINT = 20.0  # seconds after the start
 MAX_POINTS = 2000  # more than one a minute for a day; a longer file is not ours
 FULL = "█"
@@ -128,6 +130,15 @@ class Recorder(threading.Thread):
             except Exception:  # a bug or odd data: must not end the thread
                 log.exception("history: measurement failed")
             wait = self.interval
+
+
+def missing(points: Iterable[Point], minutes: int) -> tuple[int, int]:
+    """How many measurements with an offset there are, and how many a useful graph needs.
+
+    Counted instead of taken from the age of the oldest point, so that hours without an answer do
+    not pass for data. ``minutes`` is the time between two measurements.
+    """
+    return sum(p.offset is not None for p in points), math.ceil(ENOUGH / (minutes * 60))
 
 
 # ------------------------------------------------------------------ drawing

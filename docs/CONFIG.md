@@ -64,7 +64,8 @@ means the clock was not synchronized or the Firewalla did not answer.
 
 `ntstop web` measures every `HISTORY_MINUTES`, also while no page is open (one `ntp-ctl status` over
 SSH). The points are kept in the container's `/tmp`, so the graph starts over when the container
-restarts.
+restarts. Until there are 6 hours of measurements, a line above the graph says that there is not
+enough data yet and about when there will be. Measurements without an answer do not count.
 
 ## Alerts
 

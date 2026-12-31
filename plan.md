@@ -359,3 +359,13 @@ through `_can_draw`.
 **Script version.** The NTS script reports `script_version` since 2.3.4. Asking GitHub once a day keeps
 the comparison right without a release of nts-top for every release of the script. A failed question
 is asked again after an hour, and never delays or fails a page.
+
+## 25. Too little data for the graph (Dec 31 2026, branch `feat/day-graph-not-enough-data`, v1.3.1)
+
+After a restart the 24-hour graph is one bar at the right edge, which looks broken.
+
+- A yellow line above the graph: not enough data, how many measurements of how many, and about when
+  there are enough. The graph stays: what it shows is right, only little.
+- Enough is 6 hours of measurements, a quarter of the width. Counted by measurements with an offset,
+  not by the age of the first one: a Firewalla that did not answer for hours gave no data.
+- Until 22 hours are covered, the summary says "since 06:33" instead of "in 24 hours".

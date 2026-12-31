@@ -14,7 +14,7 @@ from textual_serve.server import Server
 from ntstop import cli, history
 from ntstop.fw import FwError
 from ntstop.history import SPAN, Column, History, Point, bars, columns, point_of, scale
-from ntstop.ui.widgets import graph
+from ntstop.ui.widgets import graph, too_little
 from tests.conftest import FakeFw
 from tests.test_ui import app_for, settle, text_of
 
@@ -118,6 +118,41 @@ def test_graph_text() -> None:
     assert "3 measurements in 24 hours, 1 without a synchronized clock" in lines[8]
 
 
+@pytest.mark.parametrize(
+    ("answers", "failures", "minutes", "expected"),
+    [
+        (2, 0, 5, (2, 72)),
+        (72, 0, 5, (72, 72)),
+        (2, 200, 5, (2, 72)),  # no answer is no data, however long it lasts
+        (0, 0, 60, (0, 6)),
+        (0, 0, 7, (0, 52)),
+    ],
+)
+def test_missing(answers: int, failures: int, minutes: int, expected: tuple[int, int]) -> None:
+    points = [Point(NOON, 0.001)] * answers + [Point(NOON, None, synced=False)] * failures
+    assert history.missing(points, minutes) == expected
+
+
+def test_too_little_data_says_when_there_is_enough() -> None:
+    points = [Point(NOON - 300 * i, 0.0004) for i in range(72)][::-1]
+    assert too_little(points, UTC, 5, 120, NOON).plain == ""
+    assert too_little(points[-2:], UTC, 5, 120, NOON).plain == (
+        "Not enough data for a good graph yet   2 of 72 measurements   one every 5 min"
+        "   ready about 17:50\n\n"
+    )
+    narrow = too_little(points[-2:], UTC, 5, 40, NOON).plain.splitlines()
+    assert max(len(x) for x in narrow) <= 40
+
+
+def test_summary_says_since_when() -> None:
+    def text(first: float) -> str:
+        points = [Point(first, 0.0004), Point(NOON, 0.0004)]
+        return graph(points, UTC, 5.0, 40, 2, NOON).plain
+
+    assert "2 measurements since 05:00" in text(NOON - 7 * 3600)
+    assert "2 measurements in 24 hours" in text(NOON - SPAN + 3600)
+
+
 async def test_day_view(fake_fw: FakeFw) -> None:
     app = app_for(fake_fw)
     async with app.run_test(size=(100, 30)) as pilot:
@@ -130,6 +165,14 @@ async def test_day_view(fake_fw: FakeFw) -> None:
             pilot,
             lambda: "1 measurements" in str(app.screen_stack[0].query_one("#day", Static).render()),
         )
+        await settle(pilot, lambda: len(app.screen_stack) == 1)
+        assert "Not enough data for a good graph yet" in text_of(app, "#day")
+        # Older than the point above, which then is from the future and dropped.
+        for i in range(72):
+            History(fake_fw.cfg.run_dir).add(Point(time.time() - 21600 + i * 300, 0.0003))
+        await pilot.press("r")
+        await settle(pilot, lambda: "72 measurements since" in text_of(app, "#day"))
+        assert "Not enough data" not in text_of(app, "#day")
         await settle(pilot, lambda: len(app.screen_stack) == 1)
         await pilot.press("1")
         assert app.view == "status"

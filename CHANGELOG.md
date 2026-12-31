@@ -3,6 +3,13 @@
 Breaking changes and security fixes, newest first. For everything else, see the
 [releases](https://github.com/upmcplanetracker/firewalla-nts-top/releases).
 
+## v1.3.1
+
+No breaking changes, and nothing to change in your Quadlet or compose file.
+
+- **5 Day says when there is not enough data for a good graph**, and about when there will be: it needs
+  6 hours of measurements, and starts over when the container restarts.
+
 ## v1.3.0
 
 No breaking changes, and nothing to change in your Quadlet or compose file. Two things now happen
