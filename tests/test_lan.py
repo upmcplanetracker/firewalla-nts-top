@@ -12,19 +12,19 @@ from ntstop.ui.modals import InputModal, RunModal
 from tests.conftest import FakeFw
 from tests.test_ui import settle, text_of
 
-HOST = LanHost("pihole1", "eric", "192.168.1.39")
+HOST = LanHost("server1", "admin", "192.0.2.10")
 
 
 def lan_app(fake: FakeFw, prefix: list[str] | None = None) -> NtsTopApp:
-    object.__setattr__(fake.cfg, "lan_hosts", (HOST, LanHost("v6", "eric", "fd00::1", 2222)))
+    object.__setattr__(fake.cfg, "lan_hosts", (HOST, LanHost("v6", "admin", "fd00::1", 2222)))
     client = LanClient(fake.cfg, lambda _h: prefix or ["bash", "-c"])
     return NtsTopApp(fake.cfg, "tui", fake.fw, client)
 
 
 def test_lan_prefix_is_key_only_pinned_and_unshared(fake_fw: FakeFw) -> None:
-    argv = lan_prefix(fake_fw.cfg, LanHost("v6", "eric", "fd00::1", 2222))
+    argv = lan_prefix(fake_fw.cfg, LanHost("v6", "admin", "fd00::1", 2222))
     joined = " ".join(argv)
-    assert argv[-2:] == ["eric@fd00::1", "--"]
+    assert argv[-2:] == ["admin@fd00::1", "--"]
     assert "-p 2222" in joined
     assert str(fake_fw.cfg.lan_ssh_key) in joined
     for opt in (
@@ -55,8 +55,8 @@ async def test_enter_pulls_highlighted_host(fake_fw: FakeFw) -> None:
         await pilot.press("enter")
         await settle(pilot, lambda: isinstance(app.screen, RunModal) and app.screen.finished)
         await pilot.press("escape")
-        await settle(pilot, lambda: "pihole1" in app.lan_last)
-        assert app.lan_last["pihole1"][1] == "ok"
+        await settle(pilot, lambda: "server1" in app.lan_last)
+        assert app.lan_last["server1"][1] == "ok"
         table = app.query_one("#lantable", DataTable)
         assert "ok" in str(table.get_cell_at((0, 7)))
         assert str(table.get_cell_at((0, 3))) == "yes"  # parsed: synchronized
@@ -70,8 +70,8 @@ async def test_failed_pull_is_reported(fake_fw: FakeFw) -> None:
         await pilot.press("4", "l")
         await settle(pilot, lambda: isinstance(app.screen, RunModal) and app.screen.finished)
         await pilot.press("escape")
-        await settle(pilot, lambda: "pihole1" in app.lan_last)
-        assert app.lan_last["pihole1"][1] == "exit 1"
+        await settle(pilot, lambda: "server1" in app.lan_last)
+        assert app.lan_last["server1"][1] == "exit 1"
 
 
 async def test_unreachable_host_shows_reason(fake_fw: FakeFw) -> None:
@@ -80,8 +80,8 @@ async def test_unreachable_host_shows_reason(fake_fw: FakeFw) -> None:
         await pilot.press("4", "l")
         await settle(pilot, lambda: isinstance(app.screen, RunModal) and app.screen.finished)
         await pilot.press("escape")
-        await settle(pilot, lambda: "pihole1" in app.lan_last)
-        assert app.lan_last["pihole1"][1] in {"exit 255", "auth"}
+        await settle(pilot, lambda: "server1" in app.lan_last)
+        assert app.lan_last["server1"][1] in {"exit 255", "auth"}
 
 
 async def test_no_hosts_configured_says_how(fake_fw: FakeFw) -> None:
