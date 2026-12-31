@@ -132,3 +132,8 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] summary: since when, while the day is not complete
 - [x] tests, docs, CHANGELOG.md, version 1.3.1
 - [x] PR -> `main`
+
+## P. Times on another day (plan.md section 26, branch `fix/day-graph-dates`)
+- [x] "tomorrow" / "yesterday" in the notice and the summary
+- [x] tests across midnight, New Year and time zones, CHANGELOG.md, version 1.3.2
+- [x] PR -> `main`

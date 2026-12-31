@@ -14,7 +14,7 @@ from textual_serve.server import Server
 from ntstop import cli, history
 from ntstop.fw import FwError
 from ntstop.history import SPAN, Column, History, Point, bars, columns, point_of, scale
-from ntstop.ui.widgets import graph, too_little
+from ntstop.ui.widgets import _clock, graph, too_little
 from tests.conftest import FakeFw
 from tests.test_ui import app_for, settle, text_of
 
@@ -144,12 +144,34 @@ def test_too_little_data_says_when_there_is_enough() -> None:
     assert max(len(x) for x in narrow) <= 40
 
 
+@pytest.mark.parametrize(
+    ("zone", "hours", "expected"),
+    [
+        ("UTC", 11.9, "23:54"),
+        ("UTC", 12, "00:00 tomorrow"),  # 2026-01-02
+        ("UTC", -12.1, "23:54 yesterday"),  # and back over New Year
+        ("America/New_York", 12, "19:00"),  # still today there
+        ("Asia/Tokyo", 6, "03:00 tomorrow"),
+        ("UTC", 48, "12:00 on 2026-01-03"),
+    ],
+)
+def test_clock_names_another_day(zone: str, hours: float, expected: str) -> None:
+    assert _clock(NOON + hours * 3600, NOON, ZoneInfo(zone)) == expected
+
+
+def test_too_little_data_past_midnight() -> None:
+    evening = NOON - 16 * 3600  # 2025-12-31 20:00
+    text = too_little([Point(evening, 0.0004)], UTC, 5, 120, evening).plain
+    assert "ready about 01:55 tomorrow" in text
+
+
 def test_summary_says_since_when() -> None:
     def text(first: float) -> str:
         points = [Point(first, 0.0004), Point(NOON, 0.0004)]
         return graph(points, UTC, 5.0, 40, 2, NOON).plain
 
     assert "2 measurements since 05:00" in text(NOON - 7 * 3600)
+    assert "2 measurements since 22:00 yesterday" in text(NOON - 14 * 3600)
     assert "2 measurements in 24 hours" in text(NOON - SPAN + 3600)
 
 

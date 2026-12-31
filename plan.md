@@ -369,3 +369,12 @@ After a restart the 24-hour graph is one bar at the right edge, which looks brok
 - Enough is 6 hours of measurements, a quarter of the width. Counted by measurements with an offset,
   not by the age of the first one: a Firewalla that did not answer for hours gave no data.
 - Until 22 hours are covered, the summary says "since 06:33" instead of "in 24 hours".
+
+## 26. Times on another day (Dec 31 2026, branch `fix/day-graph-dates`, v1.3.2)
+
+"ready about 02:02" in the evening means tomorrow, but did not say so. The time was computed right.
+
+- One helper for the notice and the summary: no day for today, else "tomorrow" or "yesterday". The
+  day changes at midnight in `TZ`, like the times. A date would be longer and harder to read, and
+  both are at most a day away.
+- The times under the graph stay bare: they are always the last 24 hours, in order.

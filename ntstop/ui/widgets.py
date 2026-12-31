@@ -110,6 +110,14 @@ def _ms(seconds: float) -> str:
     return f"{seconds * 1000:+.3g} ms"
 
 
+def _clock(at: float, now: float, tz: ZoneInfo) -> str:
+    """The time of day in ``tz``, with its day unless that is today (``02:02 tomorrow``)."""
+    then = datetime.fromtimestamp(at, tz)
+    days = (then.date() - datetime.fromtimestamp(now, tz).date()).days
+    day = {-1: " yesterday", 0: "", 1: " tomorrow"}.get(days, f" on {then:%Y-%m-%d}")
+    return f"{then:%H:%M}{day}"
+
+
 class DayGraph(Static, can_focus=True):
     """The clock's offset over 24 hours: bars up or down from a zero line."""
 
@@ -157,13 +165,13 @@ def too_little(
     have, need = history.missing(points, minutes)
     if have >= need:
         return Text()
-    ready = datetime.fromtimestamp(now + (need - have) * minutes * 60, tz)
+    ready = now + (need - have) * minutes * 60
     out = flow(
         [
             Text("Not enough data for a good graph yet", style="bold yellow"),
             Text(f"{have} of {need} measurements", style="yellow"),
             Text(f"one every {minutes} min", style="yellow"),
-            Text(f"ready about {ready:%H:%M}", style="yellow"),
+            Text(f"ready about {_clock(ready, now, tz)}", style="yellow"),
         ],
         width,
     )
@@ -236,15 +244,15 @@ def _summary(points: Sequence[history.Point], tz: ZoneInfo, warn_ms: float, now:
         worst = max(known, key=lambda p: abs(p.offset or 0.0))
         middle = statistics.median(abs(p.offset or 0.0) for p in known)
         out.append(
-            f"Latest {_ms(last.offset or 0.0)} at {datetime.fromtimestamp(last.at, tz):%H:%M}"
+            f"Latest {_ms(last.offset or 0.0)} at {_clock(last.at, now, tz)}"
             f"   largest {_ms(worst.offset or 0.0)} at "
-            f"{datetime.fromtimestamp(worst.at, tz):%H:%M}   half the time within "
+            f"{_clock(worst.at, now, tz)}   half the time within "
             f"{middle * 1000:.3g} ms\n"
         )
     unsynced = sum(not p.synced for p in points)
     out.append(f"{len(points)} measurements ")
     if now - points[0].at < history.SPAN - PARTIAL:
-        out.append(f"since {datetime.fromtimestamp(points[0].at, tz):%H:%M}")
+        out.append(f"since {_clock(points[0].at, now, tz)}")
     else:
         out.append("in 24 hours")
     if unsynced:
