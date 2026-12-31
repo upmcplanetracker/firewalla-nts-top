@@ -39,7 +39,7 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] README (short), docs/CONFIG.md, FIREWALLA.md, ARCHITECTURE.md, SECURITY.md, screenshot.svg
 - [x] PR -> `main`
 
-## C. Manual check on the Firewalla (Eric)
+## C. Manual check on the Firewalla (by hand)
 - [ ] Merge A, update the script on the Firewalla, `sudo <script> --status --json | jq .`
 - [ ] Can pi run `ntp-ctl status` without sudo? (decides whether the `sudo -n` retry is ever used)
 - [ ] Deploy firewalla-nts-top Quadlet on pihole1, read-only Status first
@@ -51,7 +51,7 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] remote: shared `_ssh_argv`, `lan_prefix` (no multiplexing); `lan.py` client
 - [x] ui: view 4, Enter/`l` pull in a streaming dialog, last-pull column
 - [x] docs: README line, CONFIG.md, LAN.md, .env.example, Quadlet, compose
-- [ ] Eric: create the key, add the restricted `authorized_keys` line on each host, pin host keys
+- [ ] By hand: create the key, add the restricted `authorized_keys` line on each host, pin host keys
 
 ## E. Boundary hardening (plan.md section 15, branch `fix/boundary-hardening`)
 - [x] fw: RemoteError -> FwError; detached install with stage hash check; reconcile data

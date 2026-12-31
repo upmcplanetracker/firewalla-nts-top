@@ -3,6 +3,12 @@
 Breaking changes and security fixes, newest first. For everything else, see the
 [releases](https://github.com/upmcplanetracker/firewalla-nts-top/releases).
 
+## v1.3.3
+
+No breaking changes, and the app works as before.
+
+- The tests use made-up names and addresses.
+
 ## v1.3.2
 
 No breaking changes, and nothing to change in your Quadlet or compose file.
