@@ -4,7 +4,7 @@
 in a small file in ``run_dir``, which every page and terminal in the container reads. ``run_dir`` is
 a tmpfs: the graph starts over after a container restart.
 
-One point is the median of the offsets of all sources. ntpd-rs keeps the clock where its sources
+One point is the median of the offsets of all sources. The daemon keeps the clock where its sources
 agree, so the median says how far the clock is off; a single distant or wrong server does not show.
 
 Times are this host's wall clock, as the graph's axis is. A point from the future (the host's clock

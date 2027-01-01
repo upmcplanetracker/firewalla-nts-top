@@ -378,3 +378,26 @@ After a restart the 24-hour graph is one bar at the right edge, which looks brok
   day changes at midnight in `TZ`, like the times. A date would be longer and harder to read, and
   both are at most a day away.
 - The times under the graph stay bare: they are always the last 24 hours, in order.
+
+## 27. ntpd-rs or Statime (Jan 1 2027, branch `feat/statime-support`, v1.4.0)
+
+Goal: a box that moves from ntpd-rs to Statime with statime-for-firewalla needs no change in nts-top.
+Checked against Statime 2.0.0-beta.20261224 and version 0.2.0 of its script.
+
+- **Found out, not configured.** Each status call looks for the control program first; no extra SSH
+  call. The packages conflict, so one at most is installed. The script files only decide when there is
+  neither: after a failed switch both scripts can be there. `NTS_DAEMON` overrides it.
+- **The standard ntpd-rs paths count as not set**, or an env file that spells them out would break at
+  the switch.
+- **An env file belongs to a daemon.** The editor passes on which one it read the file for, so
+  a switch between reading and saving can't send `ntpd-rs.env` to the Statime script. Unsaved changes
+  are shown and dropped, not translated: the Statime script has migrated the file by then.
+- **JSON where Statime has it** (`status`, `source list`), text for `server list`. The Hosts view
+  shows its output to people, so it uses the readable form and parses that.
+- **What Statime does not report** is left out (uncertainty and cookies per source) or estimated
+  (missed polls: age of the last answer / poll interval). Two values it gives are not measurements: an
+  offset of exactly 0 without a delay, and an uncertainty of 1e9 s before the first sync.
+- A source without a connection is listed with no address: Statime names it, and it is the one to
+  look at.
+- Not done: changing sources at run time (`statime source add`). They would not be in the env file,
+  and it needs Statime's control socket, which the script does not turn on.

@@ -19,14 +19,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ntstop.config import Config
+from ntstop.daemon import NTPD_RS, Daemon
 
 log = logging.getLogger(__name__)
 
-URL = "https://api.github.com/repos/upmcplanetracker/ntpd-rs-nts-for-firewalla/releases/latest"
+URL = "https://api.github.com/repos/upmcplanetracker/{project}/releases"
 FRESH = 86400.0  # seconds an answer is used
 RETRY = 3600.0  # seconds until a failed question is asked again
 TIMEOUT = 8.0
-MAX_ANSWER = 512 * 1024
+MAX_ANSWER = 2 * 1024 * 1024  # a list of 50 releases with their notes
 _VERSION = re.compile(r"v?(\d{1,4})\.(\d{1,4})\.(\d{1,4})")
 
 
@@ -36,23 +37,33 @@ def version_key(version: str) -> tuple[int, ...] | None:
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def fetch() -> str:
-    """The newest release's version. Raises ``OSError``, ``ValueError`` or ``HTTPException``."""
-    req = urllib.request.Request(
-        URL, headers={"User-Agent": "nts-top", "Accept": "application/vnd.github+json"}
+def fetch(daemon: Daemon = NTPD_RS) -> str:
+    """The newest release's version. Raises ``OSError``, ``ValueError`` or ``HTTPException``.
+
+    While Statime is a beta, all releases of its script are pre-releases. GitHub's "latest" leaves
+    those out, so the highest version in the list counts, as in the script's ``--self-update``.
+    """
+    url = URL.format(project=daemon.project)
+    url += "?per_page=50" if daemon.prereleases else "/latest"
+    req = urllib.request.Request(  # noqa: S310 - a fixed https address
+        url, headers={"User-Agent": "nts-top", "Accept": "application/vnd.github+json"}
     )
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310
-        tag = json.loads(resp.read(MAX_ANSWER))["tag_name"]
-    if not isinstance(tag, str) or version_key(tag) is None:
+        answer = json.loads(resp.read(MAX_ANSWER))
+    tags = [r["tag_name"] for r in (answer if isinstance(answer, list) else [answer])]
+    known = {k: t for t in tags if isinstance(t, str) and (k := version_key(t)) is not None}
+    if not known:
         raise ValueError("no version in the answer")
-    return tag.removeprefix("v")
+    return known[max(known)].removeprefix("v")
 
 
-def newest_script(cfg: Config, ask: Callable[[], str] = fetch) -> str:
-    """The newest release of the NTS script, or ``""`` if that is not known (blocking)."""
+def newest_script(
+    cfg: Config, ask: Callable[[], str] | None = None, *, daemon: Daemon = NTPD_RS
+) -> str:
+    """The newest release of the daemon's NTS script, or ``""`` if not known (blocking)."""
     if not cfg.update_check:
         return ""
-    path = cfg.run_dir / "nts-release.json"
+    path = cfg.run_dir / f"nts-release-{daemon.kind}.json"
     now, version, age = time.time(), "", float("inf")
     try:
         saved = json.loads(path.read_text(encoding="utf-8")[:1000])
@@ -63,7 +74,7 @@ def newest_script(cfg: Config, ask: Callable[[], str] = fetch) -> str:
     if 0 <= age < limit:
         return version if version_key(version) else ""
     try:
-        version, ok = ask(), True
+        version, ok = (ask() if ask else fetch(daemon)), True
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
         log.info("could not ask GitHub for the newest NTS script: %s", exc)
         ok = False

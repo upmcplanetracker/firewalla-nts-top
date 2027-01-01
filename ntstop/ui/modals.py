@@ -83,9 +83,9 @@ class ReviewModal(ModalScreen[str | None]):
         Binding("n,escape", "choose('')", "Cancel"),
     ]
 
-    def __init__(self, title: str, body: Text) -> None:
+    def __init__(self, title: str, body: Text, daemon: str) -> None:
         super().__init__()
-        self._title, self._body = title, body
+        self._title, self._body, self._daemon = title, body, daemon
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog wide"):
@@ -94,7 +94,7 @@ class ReviewModal(ModalScreen[str | None]):
                 yield Static(self._body)
             yield Static(
                 Text(
-                    "a = save and apply (restarts ntpd-rs, rewrites firewall rules)\n"
+                    f"a = save and apply (restarts {self._daemon}, rewrites firewall rules)\n"
                     "w = save only (install the file, do not apply)   n / Esc = cancel",
                     style="bold",
                 )

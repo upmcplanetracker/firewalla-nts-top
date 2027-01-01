@@ -20,8 +20,9 @@ from textual.widgets import ContentSwitcher, DataTable, Static
 
 from ntstop import __version__, checks, envfile, fields, history, release
 from ntstop.config import Config
+from ntstop.daemon import STATIME, Daemon, setting_of
 from ntstop.draft import DraftStore
-from ntstop.envfile import ARRAYS, SCALARS, EnvDoc, EnvEditError
+from ntstop.envfile import EnvDoc, EnvEditError
 from ntstop.fw import Firewalla, FwError, InstallResult, validation_mismatch
 from ntstop.lan import LanClient, LanSummary, summarize
 from ntstop.model import Backup, CheckRow, EnvFile, NtpStatus, SetupStatus
@@ -48,15 +49,16 @@ VIEWS = {
 LEVEL_STYLE = {"pass": "bold green", "warn": "bold yellow", "fail": "bold red", "info": "dim"}
 LEVEL_MARK = {"pass": "PASS", "warn": "WARN", "fail": "FAIL", "info": "info"}
 ARRAY_TITLE = {
-    "NTPD_RS_NTS_SERVERS": "server",
-    "NTPD_RS_NTS_POOLS": "pool",
-    "NTPD_RS_INTERCEPT_EXEMPT": "exempt",
+    "NTS_SERVERS": "server",
+    "NTS_POOLS": "pool",
+    "INTERCEPT_EXEMPT": "exempt",
 }
 EMPTY_LIST = "(none; press a to add)"
+NO_VERSION = "(the one the script was tested with)"  # an empty STATIME_VERSION
 ARRAY_HINT = {
-    "NTPD_RS_NTS_SERVERS": "host[:pinned-ip]   e.g. time.cloudflare.com:162.159.200.1",
-    "NTPD_RS_NTS_POOLS": "address[:count[:srv|nosrv]]   e.g. srv.sectime.org.",
-    "NTPD_RS_INTERCEPT_EXEMPT": "MAC, IP or IP/prefix whose NTP is not redirected",
+    "NTS_SERVERS": "host[:pinned-ip]   e.g. time.cloudflare.com:162.159.200.1",
+    "NTS_POOLS": "address[:count[:srv|nosrv]]   e.g. srv.sectime.org.",
+    "INTERCEPT_EXEMPT": "MAC, IP or IP/prefix whose NTP is not redirected",
 }
 FOCUS_TABLE = {
     "status": "#sources",
@@ -69,6 +71,13 @@ LINKS = (
     ("GitHub", "https://github.com/upmcplanetracker/firewalla-nts-top"),
     ("Statime", "https://trifectatech.org/projects/statime/"),
 )
+SOURCE_COLUMNS = (
+    "Source", "Address", "NTS", "Offset", "Trend", "±", "Delay", "Poll", "Miss", "Cookies",
+)  # fmt: skip
+# Statime lists neither an uncertainty nor cookies, but says which sources it uses.
+STATIME_COLUMNS = (
+    "Source", "Address", "NTS", "Offset", "Trend", "Delay", "Poll", "Miss", "Used",
+)  # fmt: skip
 HISTORY_POINTS = 60  # offsets kept per source (one per new measurement)
 SPARK_WIDTH = 12
 SETUP_RETRY = 60.0  # seconds until a failed --status is tried again
@@ -91,17 +100,19 @@ CONFIG (editing must be switched on with CONFIG_EDIT[_WEB])
                  W save only without review   S save and apply without review
 
 HOSTS (read-only, only when LAN_HOSTS is set)
-                 Enter / l  ssh to the highlighted computer, run ntp-ctl status, show the output
+                 Enter / l  ssh to the highlighted computer, show its time status
                  One manual pull per key press; nothing polls these computers.
 
 WHAT RUNS WHERE (all over SSH as the Firewalla user, nothing is installed there)
-  every POLL_SECONDS     ntp-ctl status           (read-only)
+  every POLL_SECONDS     the time status          (read-only)
+                         ntpd-rs: ntp-ctl status. Statime: statime status, source list and
+                         server list. Which of the two runs is found out each time.
   every SETUP_POLL_MINUTES  the NTS script's --status --json (read-only, no lock)
-  Hosts + Enter          ntp-ctl status on that one computer (its own key, no sudo, no edits)
+  Hosts + Enter          the time status of that one computer (its own key, no sudo, no edits)
   Save                   the script's --install-env with the hash of the file you edited:
                          refused if the file changed meanwhile; a backup is kept first.
 
-  every HISTORY_MINUTES  ntp-ctl status for the Day view, also while no page is open
+  every HISTORY_MINUTES  the time status for the Day view, also while no page is open
   once a day             asks GitHub (not the Firewalla) for the NTS script's newest version
 
 Other polling happens only while this page is open. Several open pages share one answer for 15 s.
@@ -281,9 +292,7 @@ class NtsTopApp(App[None]):
     def on_mount(self) -> None:
         self.sub_title = self.cfg.fw_name
         src = self._q("#sources", DataTable)
-        src.add_columns(
-            "Source", "Address", "NTS", "Offset", "Trend", "±", "Delay", "Poll", "Miss", "Cookies"
-        )
+        src.add_columns(*SOURCE_COLUMNS)
         srv = self._q("#servers", DataTable)
         srv.add_columns("Serving on", "Received", "Accepted", "Denied", "NTS NAK", "Other")
         self._q("#checks", DataTable).add_columns("", "Check", "Detail")
@@ -438,11 +447,12 @@ class NtsTopApp(App[None]):
 
         def work() -> None:
             ok = True
-            say(f"ntp-ctl status on {self.cfg.fw_host} ...")
+            say(f"time status of {self.cfg.fw_host} ...")
             try:
                 ntp = self.fw.ntp_status(force=True)
                 say(
-                    f"  {len(ntp.sources)} sources, {len(ntp.servers)} listeners, "
+                    f"  {ntp.daemon.label}: {len(ntp.sources)} sources, "
+                    f"{len(ntp.servers)} listeners, "
                     f"{'synchronized' if ntp.sync.synced else 'NOT synchronized'}, "
                     f"ssh {ntp.rtt * 1000:.0f} ms"
                 )
@@ -473,6 +483,7 @@ class NtsTopApp(App[None]):
     def _tick(self, *, force: bool = False) -> None:
         if not self.is_running or not self.screen_stack or not self.screen.query("#head"):
             return  # the timer can fire while the app is starting or shutting down
+        self._follow_daemon()
         now = time.monotonic()
         if not self.paused or force:
             if now >= self._next_ntp and not self._busy_ntp:
@@ -503,6 +514,8 @@ class NtsTopApp(App[None]):
         self.last_poll = time.time()
         self.ntp_error = error
         if result is not None:
+            if self.ntp is not None and self.ntp.daemon is not result.daemon:
+                self._daemon_changed(result.daemon)
             self.ntp = result
             self._record(result)
         self._draw_status()
@@ -511,6 +524,40 @@ class NtsTopApp(App[None]):
         if result is not None:
             self.prev_nak = sum(s.counters.get("NTS NAK", 0) for s in result.servers)
         self._draw_head()
+
+    def _daemon_changed(self, daemon: Daemon) -> None:
+        """Forget what the old daemon and its script said, and ask the new one's script now."""
+        self.history.clear()
+        self.deltas.clear()
+        self._prev_counters.clear()
+        self.prev_nak = None
+        if self.setup is not None and self.setup.daemon is not daemon:
+            self.setup, self.newest_script = None, ""
+            self._next_setup = 0.0
+        self.notify(f"The Firewalla runs {daemon.label} now.")
+
+    def _follow_daemon(self) -> None:
+        """Replace the env file in the editor when the Firewalla has moved to the other daemon:
+        the old file is not read by anything any more. (The timer does not run under a dialog.)"""
+        if self.env is None or self.env.daemon is self.fw.daemon or self._busy_save:
+            return
+        doc, old = self.doc, self.env.daemon
+        self._env_gen += 1  # an answer on its way is about the old file
+        self.env = self.doc = None
+        self.backups = []
+        self.env_error = ""
+        if self.view == "config" and self.can_edit:
+            self._load_env()
+        self._draw_config()
+        self.refresh_bindings()
+        if doc is not None and doc.dirty:
+            body = Text(
+                f"The Firewalla runs {self.fw.daemon.label} now and reads "
+                f"{self.fw.daemon.env_name}. Your unsaved changes were to {old.env_name}; redo "
+                "them in the new file:\n\n"
+            )
+            body.append_text(self._diff_text(doc))
+            self.push_screen(TextModal("Changes not saved", body))
 
     def _record(self, n: NtpStatus) -> None:
         """Add a measurement to the history. Shared-cache answers repeat one measurement, so
@@ -531,7 +578,6 @@ class NtsTopApp(App[None]):
     def _poll_setup(self) -> None:
         result: SetupStatus | None = None
         error = ""
-        self.newest_script = release.newest_script(self.cfg)
         try:
             result = self.fw.setup_status()
         except FwError as exc:
@@ -539,6 +585,7 @@ class NtsTopApp(App[None]):
         except Exception as exc:
             log.exception("setup poll failed")
             error = f"unexpected error: {exc}"
+        self.newest_script = release.newest_script(self.cfg, daemon=self.fw.daemon)
         self.call_from_thread(self._setup_done, result, error)
 
     def _setup_done(self, result: SetupStatus | None, error: str) -> None:
@@ -597,7 +644,9 @@ class NtsTopApp(App[None]):
         sync = self._q("#sync", Static)
         src = self._q("#sources", DataTable)
         srv = self._q("#servers", DataTable)
-        src.clear()
+        # The columns follow the daemon, which may change while the page is open.
+        src.clear(columns=True)
+        src.add_columns(*(SOURCE_COLUMNS if n is None or n.daemon.cookies else STATIME_COLUMNS))
         srv.clear()
         if n is None:
             sync.update(Text("waiting for the first answer..."))
@@ -607,10 +656,12 @@ class NtsTopApp(App[None]):
             t.append("SYNCHRONIZED", style="bold green")
         else:
             t.append("NOT SYNCHRONIZED", style="bold red")
+        if n.sync.offset is not None:
+            t.append(f"   offset {fmt_off(n.sync.offset)}")
         t.append(
             f"   stratum {n.sync.stratum if n.sync.stratum is not None else '-'}"
             f"   delay {fmt_ms(n.sync.delay)}   dispersion {fmt_ms(n.sync.dispersion)}"
-            f"   ssh {n.rtt * 1000:.0f} ms"
+            f"   ssh {n.rtt * 1000:.0f} ms   {n.daemon.label}"
         )
         sync.update(t)
         for s in n.sources:
@@ -619,24 +670,30 @@ class NtsTopApp(App[None]):
             miss_bad = missing >= checks.MISSING_POLLS_BAD
             no_offset = s.offset is None
             # Cookies only matter for NTS sources; none left is as bad as a dead source.
-            no_cookies = s.nts and (s.cookies is None or s.cookies[0] < 1)
+            no_cookies = n.daemon.cookies and s.nts and (s.cookies is None or s.cookies[0] < 1)
             few_cookies = s.nts and s.cookies is not None and 1 <= s.cookies[0] < checks.LOW_COOKIES
             bad = miss_bad or no_offset or no_cookies
-            src.add_row(
+            left = (
                 Text(s.name, style="red" if bad else ""),
-                Text(s.address),  # plain Text: a str cell is parsed as markup, eating "[v6]:123"
+                # plain Text: a str cell is parsed as markup, eating "[v6]:123"
+                Text(s.address or "none yet"),
                 Text("yes") if s.nts else Text("NO", style="yellow"),
                 Text(fmt_off(s.offset), style="bold red" if no_offset else ""),
                 Text(sparkline(self.history.get(s.key, ())), style="cyan"),
-                Text(fmt_ms(s.uncertainty)),
+            )
+            right = (
                 Text(fmt_ms(s.delay)),
                 Text(f"{s.poll_s}s" if s.poll_s is not None else "-"),
                 Text(
                     str(s.missing_polls if s.missing_polls is not None else "-"),
                     style="bold red" if miss_bad else "yellow" if missing else "",
                 ),
-                Text(cookies, style="bold red" if no_cookies else "yellow" if few_cookies else ""),
             )
+            if n.daemon.cookies:
+                style = "bold red" if no_cookies else "yellow" if few_cookies else ""
+                src.add_row(*left, Text(fmt_ms(s.uncertainty)), *right, Text(cookies, style=style))
+            else:
+                src.add_row(*left, *right, Text("yes") if s.used else Text("no", style="dim"))
         for v in n.servers:
             c = v.counters
             nak = c.get("NTS NAK", 0)
@@ -676,6 +733,7 @@ class NtsTopApp(App[None]):
             ntp_error=self.ntp_error,
             setup_error=self.setup_error,
             newest_script=self.newest_script,
+            daemon=self.fw.daemon,
         )
         self._check_rows = rows
         table.clear()
@@ -699,7 +757,7 @@ class NtsTopApp(App[None]):
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         """Show the hint of the highlighted check."""
-        if event.data_table.id == "checks":
+        if event.data_table.id == "checks" and self._can_draw():
             self._draw_hint()
 
     def _config_rows(self) -> list[tuple[str, str, str, str]]:
@@ -707,24 +765,19 @@ class NtsTopApp(App[None]):
         rows: list[tuple[str, str, str, str]] = []
         doc = self.doc
         if doc is not None:
-            for name in ARRAYS:
+            for name in doc.arrays:
                 for i, item in enumerate(doc.items(name)):
                     state = "enabled" if item.enabled else "disabled"
-                    rows.append((f"arr:{name}:{i}", ARRAY_TITLE[name], item.text, state))
+                    rows.append((f"arr:{name}:{i}", _kind(name), item.text, state))
                 if not doc.items(name):  # keeps an empty list addable: "a" needs a row of its list
-                    rows.append((f"new:{name}", ARRAY_TITLE[name], EMPTY_LIST, "empty"))
-            for name in SCALARS:
-                rows.append(
-                    (
-                        f"sc:{name}",
-                        name.removeprefix("NTPD_RS_").lower(),
-                        doc.scalar(name) or "",
-                        "setting",
-                    )
-                )
+                    rows.append((f"new:{name}", _kind(name), EMPTY_LIST, "empty"))
+            for name in doc.scalars:
+                setting = setting_of(name)
+                value = doc.scalar(name) or _no_value(setting, doc.daemon)
+                rows.append((f"sc:{name}", setting.lower(), value, "setting"))
             return rows
         cfg = self.setup.config if self.setup else None
-        if cfg is not None:
+        if self.setup is not None and cfg is not None:
             for name, entries in (
                 ("server", cfg.servers),
                 ("pool", cfg.pools),
@@ -732,7 +785,7 @@ class NtsTopApp(App[None]):
             ):
                 rows += [(f"ro:{name}:{i}", name, e, "enabled") for i, e in enumerate(entries)]
             for name, value in (
-                ("version", cfg.version),
+                ("version", cfg.version or _no_value("VERSION", self.setup.daemon)),
                 ("verify_resolver", cfg.verify_resolver),
                 ("ipv6_prefix", cfg.ipv6_prefix),
                 ("observation_path", cfg.observation_path),
@@ -800,7 +853,7 @@ class NtsTopApp(App[None]):
         if live == draft.text:  # they were saved after all
             draft.discard()
             return
-        edits = EnvDoc(draft.original)
+        edits = EnvDoc(draft.original, self.doc.daemon)
         edits._set(draft.text)
         at = datetime.fromtimestamp(draft.mtime, self.cfg.tz)
         body = Text(f"A page that was closed at about {at:%Y-%m-%d %H:%M} had unsaved changes:\n\n")
@@ -851,7 +904,7 @@ class NtsTopApp(App[None]):
                 "No computers configured. Set LAN_HOSTS=name=user@host,... (docs/CONFIG.md)"
             )
         else:
-            note.append("Enter: pull ntp-ctl status from the highlighted computer (read-only)")
+            note.append("Enter: pull the time status from the highlighted computer (read-only)")
         self._q("#lannote", Static).update(note)
 
     def _lan_cells(self, label: str) -> list[Text]:
@@ -860,7 +913,7 @@ class NtsTopApp(App[None]):
             return [Text("-", style="dim")] * 4
         s = self.lan_summary[label]
         if s is None:
-            return [Text("?", style="yellow"), Text(""), Text("not ntp-ctl output"), Text("")]
+            return [Text("?", style="yellow"), Text(""), Text("not a time status"), Text("")]
         warn = self.cfg.offset_warn_ms / 1000
 
         def off(v: float | None) -> Text:
@@ -881,13 +934,13 @@ class NtsTopApp(App[None]):
             self.action_cfg_edit()
 
     def action_lan_pull(self) -> None:
-        """ssh to the highlighted computer, run ntp-ctl status and show the output."""
+        """ssh to the highlighted computer and show its time status."""
         table = self._q("#lantable", DataTable)
         if self._busy_lan or not self.cfg.lan_hosts or table.row_count == 0:
             return
         host = self.cfg.lan_hosts[table.cursor_row]
         self._busy_lan = True
-        modal = RunModal(f"ntp-ctl status on {host.label} ({host.user}@{host.host})")
+        modal = RunModal(f"Time status of {host.label} ({host.user}@{host.host})")
         self.push_screen(modal)
 
         out: list[str] = []
@@ -904,7 +957,7 @@ class NtsTopApp(App[None]):
                 if rc != 0:
                     result = f"exit {rc}"
                 self.call_from_thread(
-                    modal.done, rc == 0, "done" if rc == 0 else f"ntp-ctl exited with {rc}"
+                    modal.done, rc == 0, "done" if rc == 0 else f"the command exited with {rc}"
                 )
             except RemoteError as exc:
                 result = exc.kind
@@ -958,7 +1011,7 @@ class NtsTopApp(App[None]):
         except Exception as exc:
             return None, [], _why(exc)
         try:
-            backups = self.fw.backups()
+            backups = self.fw.backups(env.daemon)
         except Exception:
             log.warning("could not list env backups", exc_info=True)
             backups = []
@@ -987,7 +1040,7 @@ class NtsTopApp(App[None]):
         self.env_error = error
         if env is not None:
             self.env = env
-            self.doc = EnvDoc(env.text)
+            self.doc = EnvDoc(env.text, env.daemon)
             self.backups = backups
         self._draw_config()
         self.refresh_bindings()
@@ -1051,7 +1104,9 @@ class NtsTopApp(App[None]):
             if value:
                 self._mutate(lambda: doc.add(name, value))
 
-        self.push_screen(InputModal(f"Add {ARRAY_TITLE[name]}", ARRAY_HINT[name], "", check), done)
+        self.push_screen(
+            InputModal(f"Add {_kind(name)}", ARRAY_HINT[setting_of(name)], "", check), done
+        )
 
     def action_cfg_edit(self) -> None:
         """Edit the highlighted entry or setting."""
@@ -1073,10 +1128,11 @@ class NtsTopApp(App[None]):
                     self._mutate(lambda: doc.replace(name, index, value))
 
             self.push_screen(
-                InputModal(f"Edit {ARRAY_TITLE[name]}", ARRAY_HINT[name], current, check), done
+                InputModal(f"Edit {_kind(name)}", ARRAY_HINT[setting_of(name)], current, check),
+                done,
             )
         else:
-            validator = fields.SCALAR_VALIDATORS.get(name)
+            validator = fields.scalar_validator(name)
             if validator is None:
                 return
 
@@ -1102,7 +1158,7 @@ class NtsTopApp(App[None]):
                 self._mutate(lambda: doc.delete(name, index))
 
         self.push_screen(
-            ConfirmModal(f"Delete {ARRAY_TITLE[name]}", Text(text), "Delete this entry?"), done
+            ConfirmModal(f"Delete {_kind(name)}", Text(text), "Delete this entry?"), done
         )
 
     def action_cfg_toggle(self) -> None:
@@ -1217,7 +1273,7 @@ class NtsTopApp(App[None]):
             "The current file is backed up first.\n\n"
         )
         if text is not None and self.env is not None:
-            diff = EnvDoc(self.env.text)
+            diff = EnvDoc(self.env.text, self.env.daemon)
             diff._set(text)
             if diff.dirty:
                 body.append("What changes (live file -> backup):\n", style="bold")
@@ -1254,7 +1310,7 @@ class NtsTopApp(App[None]):
 
         def work() -> None:
             try:
-                result = self.fw.validate(text)
+                result = self.fw.validate(text, doc.daemon)
             except Exception as exc:
                 self.call_from_thread(self._validated, text, None, _why(exc), mode)
                 return
@@ -1280,7 +1336,7 @@ class NtsTopApp(App[None]):
             body.append("\n".join(f"- {e}" for e in result.errors))
             self.push_screen(TextModal("Not saved", body))
             return
-        mismatch = validation_mismatch(text, result)
+        mismatch = validation_mismatch(text, result, doc.daemon)
         if mismatch:
             body = Text(
                 "The script reads this file differently from the editor, so saving could change "
@@ -1300,11 +1356,11 @@ class NtsTopApp(App[None]):
                 if choice:
                     self._run_install(text, apply=choice == "apply")
 
-            self.push_screen(ReviewModal("Review and save", body), chosen)
+            self.push_screen(ReviewModal("Review and save", body, doc.daemon.label), chosen)
             return
         apply = mode == "apply"
         question = (
-            "Save and apply? (restarts ntpd-rs, rewrites the firewall rules)"
+            f"Save and apply? (restarts {doc.daemon.label}, rewrites the firewall rules)"
             if apply
             else "Save the file without applying?"
         )
@@ -1332,6 +1388,7 @@ class NtsTopApp(App[None]):
                     apply=apply,
                     emit=lambda ln, err: self.call_from_thread(modal.write, ln, err=err),
                     install_path=install_path,
+                    daemon=env.daemon,
                 )
                 ok, msg = _install_message(res, apply)
             except Exception as exc:
@@ -1395,6 +1452,16 @@ class NtsTopApp(App[None]):
             )
         self._draw_config()
         self.refresh_bindings()
+
+
+def _kind(variable: str) -> str:
+    """``server``, ``pool`` or ``exempt`` for the variable of a list."""
+    return ARRAY_TITLE[setting_of(variable)]
+
+
+def _no_value(setting: str, daemon: Daemon) -> str:
+    """What to show for a setting that is empty."""
+    return NO_VERSION if setting == "VERSION" and daemon is STATIME else ""
 
 
 def _why(exc: BaseException) -> str:

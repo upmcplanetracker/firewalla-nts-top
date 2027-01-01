@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "ntstop"
 dynamic = ["version"]
-description = "top-like NTS viewer and env editor for a Firewalla running ntpd-rs."
+description = "top-like NTS viewer and env editor for a Firewalla running ntpd-rs or Statime."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

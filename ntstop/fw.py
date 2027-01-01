@@ -1,6 +1,9 @@
 """Typed calls to the Firewalla.
 
-Read-only calls: :meth:`Firewalla.ntp_status` (``ntp-ctl status``), :meth:`Firewalla.setup_status`
+Which time daemon runs there is asked along with every status, so a switch from ntpd-rs to Statime
+(or back) is noticed by the next poll.
+
+Read-only calls: :meth:`Firewalla.ntp_status` (the daemon's status), :meth:`Firewalla.setup_status`
 (``--status --json`` of the NTS script), :meth:`Firewalla.read_env`, :meth:`Firewalla.backups`.
 Changing calls are only :meth:`Firewalla.install` (stage, validate, install, optionally apply) and
 :meth:`Firewalla.verify_sources` (read-only, but slow). Command strings contain validated paths,
@@ -25,11 +28,14 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from ntstop import envfile
 from ntstop.backends.base import Backend, ParseError
 from ntstop.backends.ntpdrs import NtpdRs
+from ntstop.backends.statime import STATUS_SCRIPT, Statime
 from ntstop.config import Config
+from ntstop.daemon import DAEMONS, DETECT, NTPD_RS, STATIME, Daemon
 from ntstop.model import (
     SUPPORTED_API,
     Backup,
@@ -44,16 +50,27 @@ from ntstop.remote import Remote, RemoteError
 MAX_JSON = 1024 * 1024
 MAX_ENV = 256 * 1024
 CACHE_TTL = 15.0
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 STAGE_PREFIX = ".ntstop-stage."
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
-# Remote clock before and after ntp-ctl: the midpoint is compared with the local midpoint.
+BACKENDS: dict[str, Backend] = {NTPD_RS.kind: NtpdRs(), STATIME.kind: Statime()}
+# Remote clock before and after the daemon's status: the midpoint is compared with the local
+# midpoint. $1 NTS_DAEMON, $2 / $3 the daemon's configuration for ntpd-rs / Statime.
 _NTP_SCRIPT = (
-    'date +%s.%N; echo "##NTP"; '
-    'timeout 10 ntp-ctl --config "$1" "$2" 2>&1 || '
-    '{ echo "##SUDO"; timeout 10 sudo -n ntp-ctl --config "$1" "$2" 2>&1; }; '
+    f"{STATUS_SCRIPT}"
+    f'get() {{ if [ "$k" = {STATIME.kind} ]; then statime_status "$statime_conf" "$@"; '
+    'else timeout 10 "$@" ntp-ctl --config "$ntpd_conf" status 2>&1; fi; }; '
+    'ntpd_conf=$2; statime_conf=$3; date +%s.%N; echo "##NTP"; '
+    f"{DETECT}"
+    'get || { echo "##SUDO"; get sudo -n; }; '
     'rc=$?; echo; echo "##END $(date +%s.%N)"; exit "$rc"'
 )
+# $1 NTS_DAEMON, $2 / $3 the NTS script for ntpd-rs / Statime.
+_SETUP_SCRIPT = (
+    f"{DETECT}"
+    f'if [ "$k" = {STATIME.kind} ]; then s=$3; else s=$2; fi; exec sudo -n "$s" --status --json'
+)
+_KIND = re.compile(r"^##DAEMON (\S+)$", re.MULTILINE)
 # Writes stdin to the stage file ($2, in dir $1) and prints its sha256; removes our own stage
 # files that an interrupted run left behind (older than an hour).
 _STAGE_SCRIPT = (
@@ -103,6 +120,17 @@ EXIT_STAGE_MISMATCH = 98
 EXIT_MISSING = 3
 
 Emit = Callable[[str, bool], None]
+
+
+class _Answer(NamedTuple):
+    """One answer to the status call, before it is parsed; this is what the pages share."""
+
+    fw: float | None  # the Firewalla's clock
+    local: float  # this host's clock at the same moment
+    text: str
+    rtt: float
+    sudo: bool
+    daemon: Daemon
 
 
 class FwError(Exception):
@@ -163,7 +191,7 @@ def _json_object(out: str, what: str) -> dict[str, object]:
     return doc
 
 
-def validation_mismatch(text: str, validation: Validation) -> list[str]:
+def validation_mismatch(text: str, validation: Validation, daemon: Daemon = NTPD_RS) -> list[str]:
     """Where the script's parse of ``text`` differs from what the editor thinks the file says.
 
     An empty list means they agree. A difference means the file has a layout the editor does not
@@ -173,22 +201,18 @@ def validation_mismatch(text: str, validation: Validation) -> list[str]:
     cfg = validation.config
     if cfg is None:
         return ["the script did not report what it parsed"]
-    doc = envfile.EnvDoc(text)
+    doc = envfile.EnvDoc(text, daemon)
     problems: list[str] = []
-    for name, got in (
-        ("NTPD_RS_NTS_SERVERS", cfg.servers),
-        ("NTPD_RS_NTS_POOLS", cfg.pools),
-        ("NTPD_RS_INTERCEPT_EXEMPT", cfg.exempt),
+    for setting, got in (
+        ("NTS_SERVERS", cfg.servers),
+        ("NTS_POOLS", cfg.pools),
+        ("INTERCEPT_EXEMPT", cfg.exempt),
     ):
+        name = daemon.prefix + setting
         want = tuple(doc.enabled(name))
         if want != got:
             problems.append(f"{name}: the editor sees {list(want)}, the script parsed {list(got)}")
     return problems
-
-
-def backend_for(kind: str) -> Backend | None:
-    """The backend for a daemon kind, or ``None`` when this version does not know it."""
-    return NtpdRs() if kind in {"", "ntpd-rs"} else None
 
 
 class Firewalla:
@@ -197,16 +221,46 @@ class Firewalla:
     def __init__(self, cfg: Config, remote: Remote | None = None) -> None:
         self.cfg = cfg
         self.remote = remote if remote is not None else Remote(cfg)
-        self.backend: Backend = NtpdRs()
+        # What runs there. Unknown until the first answer, unless NTS_DAEMON says it.
+        self._daemon: Daemon | None = DAEMONS.get(cfg.nts_daemon)
         self.features: frozenset[str] = frozenset()  # script extras, from --status
-        # The script names backups after the env file.
-        name = re.escape(os.path.basename(cfg.nts_env_file))
-        self._backup_re = re.compile(rf"{name}\.bak-[0-9]{{8}}-[0-9]{{6}}(-[0-9]+)?")
+
+    # ------------------------------------------------------------------ which daemon
+
+    @property
+    def daemon(self) -> Daemon:
+        """The daemon found last (ntpd-rs before the first answer)."""
+        return self._daemon or NTPD_RS
+
+    def _found(self, out: str) -> Daemon:
+        """Remember the daemon that :data:`~ntstop.daemon.DETECT` named in ``out``."""
+        m = _KIND.search(out)
+        if m and m.group(1) in DAEMONS:
+            self._daemon = DAEMONS[m.group(1)]
+        return self.daemon
+
+    def detect(self) -> Daemon:
+        """Ask the Firewalla which daemon it runs (no call when ``NTS_DAEMON`` names one)."""
+        if self.cfg.nts_daemon in DAEMONS:
+            return self.daemon
+        rc, out, err = self._run(shlex.join(["sh", "-c", DETECT, "sh", self.cfg.nts_daemon]))
+        if rc != 0:
+            raise FwError(self._explain(rc, out, err))
+        return self._found(out)
 
     # ------------------------------------------------------------------ helpers
 
-    def _sudo_script(self, *args: str) -> str:
-        return shlex.join(["sudo", "-n", self.cfg.nts_script, *args])
+    def _sudo_script(self, daemon: Daemon, *args: str) -> str:
+        return shlex.join(["sudo", "-n", self.cfg.script_for(daemon), *args])
+
+    def _env_dir(self, daemon: Daemon) -> str:
+        """Directory of the env file on the Firewalla (where stage files go)."""
+        return os.path.dirname(self.cfg.env_file_for(daemon))
+
+    def _is_backup(self, name: str, daemon: Daemon) -> bool:
+        """Whether ``name`` is a backup of the env file (the script names them after it)."""
+        base = re.escape(os.path.basename(self.cfg.env_file_for(daemon)))
+        return re.fullmatch(rf"{base}\.bak-[0-9]{{8}}-[0-9]{{6}}(-[0-9]+)?", name) is not None
 
     def _run(
         self, cmd: str, data: bytes | None = None, timeout: float = 30.0, *, exact: bool = False
@@ -237,7 +291,7 @@ class Firewalla:
     def _cache_path(self) -> Path:
         return self.cfg.run_dir / "ntp-status.json"
 
-    def _read_cache(self) -> tuple[float | None, float, str, float, bool] | None:
+    def _read_cache(self) -> _Answer | None:
         """A shared answer younger than the TTL, by ``CLOCK_MONOTONIC``.
 
         The monotonic clock is system-wide, so every process in the container agrees on it, and
@@ -252,21 +306,19 @@ class Firewalla:
             if not 0 <= age <= min(CACHE_TTL, self.cfg.poll_seconds / 2):
                 return None
             fw = None if d["fw"] is None else float(d["fw"])
-            return (fw, float(d["local"]), str(d["text"]), float(d["rtt"]), bool(d["sudo"]))
+            daemon = DAEMONS[d["daemon"]]
+            return _Answer(
+                fw, float(d["local"]), str(d["text"]), float(d["rtt"]), bool(d["sudo"]), daemon
+            )
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
 
-    def _write_cache(
-        self, fw: float | None, local: float, text: str, rtt: float, sudo: bool
-    ) -> None:
+    def _write_cache(self, answer: _Answer) -> None:
         entry = {
             "v": CACHE_VERSION,
             "mono": time.monotonic(),
-            "fw": fw,
-            "local": local,
-            "text": text,
-            "rtt": rtt,
-            "sudo": sudo,
+            **answer._asdict(),
+            "daemon": answer.daemon.kind,
         }
         tmp = ""
         try:
@@ -282,10 +334,12 @@ class Firewalla:
             # the cache only saves SSH calls; never fail a poll over it
 
     def ntp_status(self, *, force: bool = False, timeout: float = 30.0) -> NtpStatus:
-        """``ntp-ctl status`` parsed. Several open pages share one answer for a few seconds."""
+        """The daemon's status, parsed. Several open pages share one answer for a few seconds."""
         cached = None if force else self._read_cache()
         if cached is not None:
-            fw, local, text, rtt, sudo = cached
+            fw, local, text, rtt, sudo, daemon = cached
+            if self._daemon is None:  # a newer answer of our own knows better
+                self._daemon = daemon
         else:
             cmd = shlex.join(
                 [
@@ -293,8 +347,9 @@ class Firewalla:
                     "-c",
                     _NTP_SCRIPT,
                     "sh",
-                    self.cfg.ntp_ctl_config,
-                    *self.backend.status_args(),
+                    self.cfg.nts_daemon,
+                    self.cfg.ctl_config_for(NTPD_RS),
+                    self.cfg.ctl_config_for(STATIME),
                 ]
             )
             wall0 = time.time()
@@ -314,11 +369,13 @@ class Firewalla:
             fw = (start + end) / 2 if start is not None and end is not None else start
             sudo = "##SUDO\n" in body
             text = body.split("##SUDO\n", 1)[1] if sudo else body
-            self._write_cache(fw, local, text, rtt, sudo)
+            daemon = self._found(body)
+            text = _KIND.sub("", text)
+            self._write_cache(_Answer(fw, local, text, rtt, sudo, daemon))
         try:
-            sync, sources, servers = self.backend.parse_status(text)
+            sync, sources, servers = BACKENDS[daemon.kind].parse_status(text)
         except ParseError as exc:
-            raise FwError(f"ntp-ctl status not understood ({exc})", "parse") from exc
+            raise FwError(f"{daemon.status_cmd} not understood ({exc})", "parse") from exc
         return NtpStatus(
             sync=sync,
             sources=sources,
@@ -327,18 +384,24 @@ class Firewalla:
             local_time=local,
             rtt=rtt,
             used_sudo=sudo,
+            daemon=daemon,
         )
 
     # ------------------------------------------------------------------ setup status
 
     def setup_status(self) -> SetupStatus:
         """The NTS script's ``--status --json``."""
-        rc, out, err = self._run(self._sudo_script("--status", "--json"), timeout=60)
+        cmd = [
+            "sh", "-c", _SETUP_SCRIPT, "sh",
+            self.cfg.nts_daemon, self.cfg.script_for(NTPD_RS), self.cfg.script_for(STATIME),
+        ]  # fmt: skip
+        rc, out, err = self._run(shlex.join(cmd), timeout=60)
+        daemon = self._found(out)
         if rc != 0:
             if "Unknown option" in err or "unknown option" in err.lower():
                 raise ScriptTooOld(
                     "the NTS script on the Firewalla is too old for --status "
-                    "(update install_and_enforce_ntpd-rs.sh)",
+                    f"(update {daemon.script_name})",
                     "too_old",
                 )
             raise FwError(self._explain(rc, out, err))
@@ -349,10 +412,13 @@ class Firewalla:
                 "(update nts-top)",
                 "too_new",
             )
-        be = backend_for(st.daemon_kind)
-        if be is None:
-            raise FwError(f"unsupported time daemon: {st.daemon_kind}", "backend")
-        self.backend = be
+        if (st.daemon_kind or NTPD_RS.kind) != daemon.kind:
+            # Only with a path or NTS_DAEMON set by hand: the standard path fits the daemon found.
+            raise FwError(
+                f"the NTS script is for {st.daemon_kind or NTPD_RS.kind}, but the Firewalla runs "
+                f"{daemon.label}: check NTS_SCRIPT and NTS_DAEMON",
+                "backend",
+            )
         self.features = frozenset(st.features)
         return st
 
@@ -374,25 +440,27 @@ class Firewalla:
     def read_env(self) -> EnvFile:
         """The live env file. A missing file reads as empty with hash ``none``: the first save
         creates it (the script's ``--expect-sha none``)."""
-        path = self.cfg.nts_env_file
+        daemon = self.detect()
+        path = self.cfg.env_file_for(daemon)
         text = self._read_text(path)
         if text is None:
-            return EnvFile(text="", sha256="none", path=path, exists=False)
-        return EnvFile(text=text, sha256=envfile.sha256(text), path=path)
+            return EnvFile(text="", sha256="none", path=path, exists=False, daemon=daemon)
+        return EnvFile(text=text, sha256=envfile.sha256(text), path=path, daemon=daemon)
 
     def read_backup(self, backup: Backup) -> str:
         """The content of a backup (for the diff before a restore)."""
-        if not self._backup_re.fullmatch(backup.name):
+        if not any(self._is_backup(backup.name, d) for d in DAEMONS.values()):
             raise FwError("not a backup file")
         text = self._read_text(backup.path)
         if text is None:
             raise FwError(f"{backup.name} is gone")
         return text
 
-    def backups(self) -> list[Backup]:
+    def backups(self, daemon: Daemon | None = None) -> list[Backup]:
         """Backups next to the env file, newest first."""
-        d = self.cfg.env_dir
-        base = os.path.basename(self.cfg.nts_env_file)
+        daemon = daemon or self.daemon
+        d = self._env_dir(daemon)
+        base = os.path.basename(self.cfg.env_file_for(daemon))
         cmd = (
             f"find {shlex.quote(d)} -maxdepth 1 -type f -name {shlex.quote(base + '.bak-*')} "
             "-printf '%T@ %s %f\\n'"
@@ -403,7 +471,7 @@ class Firewalla:
         found: list[Backup] = []
         for line in out.splitlines():
             parts = line.split(" ", 2)
-            if len(parts) != 3 or not self._backup_re.fullmatch(parts[2]):
+            if len(parts) != 3 or not self._is_backup(parts[2], daemon):
                 continue
             try:
                 found.append(
@@ -418,8 +486,8 @@ class Firewalla:
 
     # ------------------------------------------------------------------ changing calls
 
-    def _stage_path(self) -> str:
-        return f"{self.cfg.env_dir}/{STAGE_PREFIX}{secrets.token_hex(6)}"
+    def _stage_path(self, daemon: Daemon) -> str:
+        return f"{self._env_dir(daemon)}/{STAGE_PREFIX}{secrets.token_hex(6)}"
 
     @staticmethod
     def _stage_bytes(text: str) -> tuple[bytes, str]:
@@ -428,15 +496,15 @@ class Firewalla:
             raise FwError("the env file is too large")
         return data, envfile.sha256(text)
 
-    def _stage(self, text: str) -> str:
+    def _stage(self, text: str, daemon: Daemon) -> str:
         """Write ``text`` to a private stage file next to the env file; return its path.
 
         The stage's sha256 is checked in the same call, so a copy cut short in transit is never
         validated as if it were the file the user edited.
         """
         data, want = self._stage_bytes(text)
-        stage = self._stage_path()
-        cmd = shlex.join(["sh", "-c", _STAGE_SCRIPT, "sh", self.cfg.env_dir, stage])
+        stage = self._stage_path(daemon)
+        cmd = shlex.join(["sh", "-c", _STAGE_SCRIPT, "sh", self._env_dir(daemon), stage])
         try:
             rc, out, err = self._run(cmd, data=data, timeout=30)
         except FwError:
@@ -455,12 +523,17 @@ class Firewalla:
         with contextlib.suppress(RemoteError):
             self.remote.run_rc(f"rm -f -- {shlex.quote(stage)}", timeout=15)
 
-    def validate(self, text: str) -> Validation:
-        """Ask the script to validate ``text`` (nothing is installed)."""
-        stage = self._stage(text)
+    def validate(self, text: str, daemon: Daemon | None = None) -> Validation:
+        """Ask the script to validate ``text`` (nothing is installed).
+
+        ``daemon``, here and in :meth:`install`: whose env file it is. An editor passes the one it
+        read the file for, so that a switch in the meantime can't send the text to the other script.
+        """
+        daemon = daemon or self.daemon
+        stage = self._stage(text, daemon)
         try:
             rc, out, err = self._run(
-                self._sudo_script("--validate", "--env", stage, "--json"), timeout=60
+                self._sudo_script(daemon, "--validate", "--env", stage, "--json"), timeout=60
             )
         finally:
             self._unstage(stage)
@@ -485,6 +558,7 @@ class Firewalla:
         apply: bool,
         emit: Emit,
         install_path: str | None = None,
+        daemon: Daemon | None = None,
     ) -> InstallResult:
         """Install ``text`` (or the file at ``install_path``, e.g. a backup) and optionally apply.
 
@@ -494,9 +568,10 @@ class Firewalla:
         """
         if not SHA_RE.fullmatch(expect_sha) and expect_sha != "none":
             raise FwError("internal error: bad expected hash")
+        daemon = daemon or self.daemon
         if install_path is None:
             data, want = self._stage_bytes(text)
-            stage = self._stage_path()
+            stage = self._stage_path(daemon)
             src = stage
         else:
             data, want, stage, src = b"", "", "", install_path
@@ -511,10 +586,10 @@ class Firewalla:
                 "-c",
                 _INSTALL_SCRIPT,
                 "ntstop-install",
-                self.cfg.env_dir,
+                self._env_dir(daemon),
                 stage,
                 want,
-                self.cfg.nts_script,
+                self.cfg.script_for(daemon),
                 *args,
             ]
         )
@@ -565,7 +640,9 @@ class Firewalla:
 
     def verify_sources(self, emit: Emit) -> int:
         """Run ``--verify-sources`` (read-only); returns the script's exit code (3 = problems)."""
-        rc, _ = self._stream(self._sudo_script("--verify-sources"), self.cfg.apply_timeout, emit)
+        rc, _ = self._stream(
+            self._sudo_script(self.detect(), "--verify-sources"), self.cfg.apply_timeout, emit
+        )
         return rc
 
 

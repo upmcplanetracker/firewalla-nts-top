@@ -11,17 +11,16 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-DEFAULT_WEB_BIND = "localhost:8084"
-DEFAULT_SCRIPT = "/home/pi/.firewalla/config/post_main.d/install_and_enforce_ntpd-rs.sh"
-DEFAULT_ENV_FILE = "/home/pi/.firewalla/config/ntpd-rs.env"
-DEFAULT_NTP_CTL_CONFIG = "/etc/ntpd-rs/ntp.toml"
+from ntstop.daemon import AUTO, DAEMONS, Daemon
 
-_SAFE_REMOTE_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
+DEFAULT_WEB_BIND = "localhost:8084"
+
+_SAFE_REMOTE_PATH = re.compile(r"^(auto|/[A-Za-z0-9._/-]+)$")
 _SAFE_HOST = re.compile(r"^[A-Za-z0-9.:-]+$")
 _SAFE_USER = re.compile(r"^[a-z_][a-z0-9_-]*$")
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9 ._'()-]{0,32}$")
@@ -57,7 +56,7 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True)
 class LanHost:
-    """One other computer whose ``ntp-ctl status`` can be pulled (read-only)."""
+    """One other computer whose time status can be pulled (read-only)."""
 
     label: str
     user: str
@@ -79,7 +78,8 @@ class Config:
     fw_ssh_key: Path
     fw_known_hosts: Path
     ssh_connect_timeout: int
-    # What runs on the Firewalla
+    # What runs on the Firewalla. An empty path: the one of the daemon found there
+    nts_daemon: str  # "auto" or a kind of ntstop.daemon
     nts_script: str
     nts_env_file: str
     ntp_ctl_config: str
@@ -106,11 +106,11 @@ class Config:
     notify_token: str = field(default="", repr=False)
     notify_after_minutes: int = 15
     notify_cooldown_hours: int = 6
-    # Other LAN computers (read-only ntp-ctl status pulls, the Hosts view)
+    # Other LAN computers (read-only status pulls, the Hosts view)
     lan_hosts: tuple[LanHost, ...] = ()
     lan_ssh_key: Path = Path("/run/secrets/lan_ssh_key")
     lan_known_hosts: Path = Path("/run/secrets/lan_known_hosts")
-    lan_ntp_ctl: str = "ntp-ctl"
+    lan_ntp_ctl: str = ""  # empty: whichever of ntp-ctl and statime is there
     # Misc
     history_minutes: int = 5  # between two points of the 24-hour graph; 0 = off
     update_check: bool = True  # ask GitHub for the newest release of the NTS script
@@ -126,10 +126,17 @@ class Config:
         """Whether config editing is on for ``surface`` (``"tui"`` or ``"web"``)."""
         return self.config_edit and (surface != "web" or self.config_edit_web)
 
-    @property
-    def env_dir(self) -> str:
-        """Directory of the env file on the Firewalla (where stage files go)."""
-        return os.path.dirname(self.nts_env_file)
+    def script_for(self, daemon: Daemon) -> str:
+        """Path of the daemon's NTS script on the Firewalla."""
+        return self.nts_script or daemon.script
+
+    def env_file_for(self, daemon: Daemon) -> str:
+        """Path of the env file the daemon's script reads."""
+        return self.nts_env_file or daemon.env_file
+
+    def ctl_config_for(self, daemon: Daemon) -> str:
+        """Path of the configuration its control program is pointed at."""
+        return self.ntp_ctl_config or daemon.ctl_config
 
 
 def server_of(url: str) -> str:
@@ -320,6 +327,16 @@ def _allowed_hosts(env: _Env) -> tuple[str, ...]:
     return names
 
 
+def _remote_path(env: _Env, name: str, standard: Callable[[Daemon], str]) -> str:
+    """A path on the Firewalla; ``""`` for the daemon's own.
+
+    The standard path of either daemon counts as not set: settings that name ntpd-rs's (the old
+    example file did) must not stop a box that moved to Statime from working.
+    """
+    value = env.str_(name, AUTO, _SAFE_REMOTE_PATH)
+    return "" if value in {AUTO, *(standard(d) for d in DAEMONS.values())} else value
+
+
 def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> Config:
     """Build a :class:`Config` from ``env`` (default ``os.environ``); raise :class:`ConfigError`."""
     e = _Env(os.environ if env is None else env)
@@ -338,9 +355,10 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         fw_host = e.str_("FW_HOST", "", re.compile(r"[A-Za-z0-9.:-]*"))
         key = Path(e.str_("FW_SSH_KEY", "/run/secrets/fw_ssh_key"))
         known = Path(e.str_("FW_KNOWN_HOSTS", "/run/secrets/fw_known_hosts"))
-    nts_script = e.str_("NTS_SCRIPT", DEFAULT_SCRIPT, _SAFE_REMOTE_PATH)
-    nts_env_file = e.str_("NTS_ENV_FILE", DEFAULT_ENV_FILE, _SAFE_REMOTE_PATH)
-    ntp_ctl_config = e.str_("NTP_CTL_CONFIG", DEFAULT_NTP_CTL_CONFIG, _SAFE_REMOTE_PATH)
+    nts_daemon = e.str_("NTS_DAEMON", AUTO, choices=(AUTO, *DAEMONS))
+    nts_script = _remote_path(e, "NTS_SCRIPT", lambda d: d.script)
+    nts_env_file = _remote_path(e, "NTS_ENV_FILE", lambda d: d.env_file)
+    ntp_ctl_config = _remote_path(e, "NTP_CTL_CONFIG", lambda d: d.ctl_config)
     lan_hosts = _parse_lan_hosts(e)
     if lan_hosts and require_ssh:
         lan_key = e.readable_file("LAN_SSH_KEY", "/run/secrets/lan_ssh_key")
@@ -348,7 +366,9 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
     else:
         lan_key = Path(e.str_("LAN_SSH_KEY", "/run/secrets/lan_ssh_key"))
         lan_known = Path(e.str_("LAN_KNOWN_HOSTS", "/run/secrets/lan_known_hosts"))
-    lan_ntp_ctl = e.str_("LAN_NTP_CTL", "ntp-ctl", _SAFE_CMD)
+    lan_ntp_ctl = e.str_("LAN_NTP_CTL", AUTO, _SAFE_CMD)
+    if lan_ntp_ctl in {AUTO, "ntp-ctl", "statime"}:  # ntp-ctl was the default before Statime
+        lan_ntp_ctl = ""
     web_enabled = e.bool_("WEB_ENABLED", False)
     bind, hosts, port = _parse_bind(e)
     public = e.str_("WEB_PUBLIC_URL", "", re.compile(r"(https?://[A-Za-z0-9.\-\[\]:]+)?"))
@@ -366,6 +386,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         fw_ssh_key=key,
         fw_known_hosts=known,
         ssh_connect_timeout=e.int_("SSH_CONNECT_TIMEOUT", 10, 1, 120),
+        nts_daemon=nts_daemon,
         nts_script=nts_script,
         nts_env_file=nts_env_file,
         ntp_ctl_config=ntp_ctl_config,

@@ -1,4 +1,4 @@
-"""Strict validation of every value nts-top writes into ``ntpd-rs.env``.
+"""Strict validation of every value nts-top writes into the env file.
 
 The env file is sourced by a root script, so a value must never carry shell syntax. Each function
 returns the normalised text to write or raises :class:`FieldError` with a message for the user.
@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Callable
+
+from ntstop.daemon import STATIME, setting_of
 
 HOSTNAME_RE = re.compile(
     r"^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$"
@@ -18,6 +21,8 @@ HOSTNAME_RE = re.compile(
 ULA_PREFIX_RE = re.compile(r"^fd[0-9a-f]{2}(:[0-9a-f]{1,4}){2}$")
 MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+# "2.0.0", and pre-releases such as "2.0.0-beta.20261224"
+STATIME_VERSION_RE = re.compile(r"^2\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$")
 PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
 MAX_POOL_COUNT = 16
 DEFAULT_POOL_COUNT = 4
@@ -38,7 +43,7 @@ def _ip(value: str) -> str:
 
 
 def hostname(value: str) -> str:
-    """A DNS name as accepted in NTPD_RS_NTS_SERVERS."""
+    """A DNS name as accepted in the server list."""
     v = value.strip()
     if not v or len(v) > MAX_HOST_LEN or not HOSTNAME_RE.fullmatch(v):
         raise FieldError(
@@ -105,12 +110,12 @@ def exempt(value: str) -> str:
 
 
 def resolver(value: str) -> str:
-    """NTPD_RS_VERIFY_RESOLVER: an IP address."""
+    """VERIFY_RESOLVER: an IP address."""
     return _ip(value.strip())
 
 
 def ipv6_prefix(value: str) -> str:
-    """NTPD_RS_IPV6_ULA_PREFIX: ``auto``, ``off`` or a ULA /48 as three groups."""
+    """IPV6_ULA_PREFIX: ``auto``, ``off`` or a ULA /48 as three groups."""
     v = value.strip().lower()
     if v in {"auto", "off"} or ULA_PREFIX_RE.fullmatch(v):
         return v
@@ -118,43 +123,59 @@ def ipv6_prefix(value: str) -> str:
 
 
 def version(value: str) -> str:
-    """NTPD_RS_VERSION: ``1.x.y`` (ntpd-rs 2.x is a different program)."""
+    """NTPD_RS_VERSION: ``1.x.y`` (2.x is Statime)."""
     v = value.strip()
     if not VERSION_RE.fullmatch(v):
         raise FieldError("a version like 1.9.0")
     if not v.startswith("1."):
-        raise FieldError("only ntpd-rs 1.x is supported (2.x is Statime, a different config)")
+        raise FieldError("only ntpd-rs 1.x is supported (2.x is Statime, with its own script)")
+    return v
+
+
+def statime_version(value: str) -> str:
+    """STATIME_VERSION: a 2.x release, or empty for the one the script was tested with."""
+    v = value.strip()
+    if v and not STATIME_VERSION_RE.fullmatch(v):
+        raise FieldError("a version like 2.0.0 or 2.0.0-beta.20261224, or empty")
     return v
 
 
 def observation_path(value: str) -> str:
-    """NTPD_RS_OBSERVATION_PATH: an absolute path."""
+    """OBSERVATION_PATH: an absolute path."""
     v = value.strip()
     if not PATH_RE.fullmatch(v):
         raise FieldError("an absolute path (letters, digits and . _ / -)")
     return v
 
 
-SCALAR_VALIDATORS = {
-    "NTPD_RS_VERIFY_RESOLVER": resolver,
-    "NTPD_RS_IPV6_ULA_PREFIX": ipv6_prefix,
-    "NTPD_RS_VERSION": version,
-    "NTPD_RS_OBSERVATION_PATH": observation_path,
+_SCALAR_VALIDATORS = {
+    "VERIFY_RESOLVER": resolver,
+    "IPV6_ULA_PREFIX": ipv6_prefix,
+    "VERSION": version,
+    "OBSERVATION_PATH": observation_path,
 }
+
+
+def scalar_validator(name: str) -> Callable[[str], str] | None:
+    """The check for a single setting (full variable name); ``None`` if it can't be edited."""
+    if name == f"{STATIME.prefix}VERSION":
+        return statime_version
+    return _SCALAR_VALIDATORS.get(setting_of(name))
 
 
 def normalize_entry(array: str, text: str) -> str:
     """Validate and canonicalize one array entry typed by the user."""
     t = text.strip()
-    if array == "NTPD_RS_NTS_SERVERS":
+    setting = setting_of(array)
+    if setting == "NTS_SERVERS":
         host, _, ip = t.partition(":")
         return server(host, ip)
-    if array == "NTPD_RS_NTS_POOLS":
+    if setting == "NTS_POOLS":
         parts = t.split(":")
         if len(parts) > 3:
             raise FieldError("pool: address[:count[:srv|nosrv]]")
         count = parts[1] if len(parts) > 1 else DEFAULT_POOL_COUNT
         return pool(parts[0], count, parts[2] if len(parts) > 2 else "srv")
-    if array == "NTPD_RS_INTERCEPT_EXEMPT":
+    if setting == "INTERCEPT_EXEMPT":
         return exempt(t)
     raise FieldError("unknown list")

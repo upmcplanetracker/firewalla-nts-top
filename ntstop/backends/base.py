@@ -1,42 +1,25 @@
-"""What a time-daemon backend provides.
+"""What a time-daemon backend provides: a parser for the daemon's status.
 
-v1 has one implementation, :mod:`ntstop.backends.ntpdrs`. A Statime 2.0 backend would add a class
-here that reports ``live_reload=True`` and its own status command and parser; the rest of the
-program only talks to this interface.
+One module per daemon (:mod:`ntstop.backends.ntpdrs`, :mod:`ntstop.backends.statime`); the rest of
+the program only talks to this interface. What else differs is in :mod:`ntstop.daemon`.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Protocol
 
 from ntstop.model import ServerStats, Source, SyncStatus
+
+Parsed = tuple[SyncStatus, tuple[Source, ...], tuple[ServerStats, ...]]
 
 
 class ParseError(ValueError):
     """The daemon's status output was not in the expected shape."""
 
 
-@dataclass(frozen=True, slots=True)
-class Capabilities:
-    """What applying a configuration does for this daemon."""
-
-    live_reload: bool  # a change applies without restarting the daemon
-    config_format: str
-
-
 class Backend(Protocol):
-    """A time daemon the Firewalla runs."""
+    """Reads the status of one time daemon."""
 
-    kind: str
-    capabilities: Capabilities
-
-    def status_args(self) -> list[str]:
-        """Arguments after the daemon's control binary for the status call."""
-        ...
-
-    def parse_status(
-        self, text: str
-    ) -> tuple[SyncStatus, tuple[Source, ...], tuple[ServerStats, ...]]:
+    def parse_status(self, text: str) -> Parsed:
         """Parse the status output; raise :class:`ParseError` if it is not recognisable."""
         ...
