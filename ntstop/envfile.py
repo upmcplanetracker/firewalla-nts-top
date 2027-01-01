@@ -1,4 +1,6 @@
-"""Line editor for ``ntpd-rs.env``.
+"""Line editor for the NTS script's env file (``ntpd-rs.env`` or ``statime.env``).
+
+Both files have the same settings and layout; only the prefix of the variables differs.
 
 The file is a bash fragment that the installer sources as root. It is edited as a list of lines
 and written back byte for byte: lines this module does not touch are never reformatted. Only the
@@ -24,22 +26,16 @@ import hashlib
 import re
 from dataclasses import dataclass
 
-ARRAYS = ("NTPD_RS_NTS_SERVERS", "NTPD_RS_NTS_POOLS", "NTPD_RS_INTERCEPT_EXEMPT")
-SCALARS = (
-    "NTPD_RS_VERIFY_RESOLVER",
-    "NTPD_RS_IPV6_ULA_PREFIX",
-    "NTPD_RS_VERSION",
-    "NTPD_RS_OBSERVATION_PATH",
-)
-READ_ONLY_SCALARS = ("NTPD_RS_DEB_URL", "NTPD_RS_DEB_SHA256")
-_TRACKED = (*ARRAYS, *SCALARS, *READ_ONLY_SCALARS)
-_MENTION = re.compile(r"\b(" + "|".join(_TRACKED) + r")\b")
+from ntstop.daemon import NTPD_RS, Daemon
+
+# Names without the daemon's prefix
+ARRAYS = ("NTS_SERVERS", "NTS_POOLS", "INTERCEPT_EXEMPT")
+SCALARS = ("VERIFY_RESOLVER", "IPV6_ULA_PREFIX", "VERSION", "OBSERVATION_PATH")
+READ_ONLY_SCALARS = ("DEB_URL", "DEB_SHA256")
 
 # Text allowed inside the quotes of an entry: no shell syntax of any kind.
 _SAFE = r"[^\"'\\$`\n\r]"
-_ASSIGN = re.compile(
-    r"^\s*(?:export\s+|declare\s+(?:-[a-zA-Z]+\s+)?)?(NTPD_RS_[A-Z0-9_]+)(\+?=)(.*)$"
-)
+_ASSIGN = re.compile(r"^\s*(?:export\s+|declare\s+(?:-[a-zA-Z]+\s+)?)?([A-Z][A-Z0-9_]+)(\+?=)(.*)$")
 _EMPTY_ARRAY = re.compile(r"^\(\s*\)\s*(#.*)?$")
 _ONELINE_ARRAY = re.compile(rf'^\(((?:\s*"{_SAFE}*")+)\s*\)\s*(#.*)?$')
 _OPEN_ARRAY = re.compile(r"^\(\s*(#.*)?$")
@@ -103,7 +99,16 @@ class _Scalar:
 class EnvDoc:
     """A parsed env file. Edit methods change :attr:`text` and re-parse."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, daemon: Daemon = NTPD_RS) -> None:
+        self.daemon = daemon
+        self.arrays = tuple(daemon.prefix + n for n in ARRAYS)
+        self.scalars = tuple(daemon.prefix + n for n in SCALARS)
+        self._tracked = (
+            *self.arrays,
+            *self.scalars,
+            *(daemon.prefix + n for n in READ_ONLY_SCALARS),
+        )
+        self._mention = re.compile(r"\b(" + "|".join(self._tracked) + r")\b")
         self.original = text
         self._set(text)
 
@@ -128,15 +133,15 @@ class EnvDoc:
         if not line.strip() or line.lstrip().startswith("#"):
             return i + 1
         m = _ASSIGN.match(line)
-        if m is None or m.group(1) not in _TRACKED:
+        if m is None or m.group(1) not in self._tracked:
             # bash still sees `NAME[3]="x"`, `readonly NAME=...`, `unset NAME` and the like; an
             # editor that ignored them would save a file whose meaning it never showed.
-            other = _MENTION.search(line)
+            other = self._mention.search(line)
             if other is not None:
                 self._problem(i, other.group(1), "a line this editor does not understand")
             return i + 1
         name, op, rest = m.group(1), m.group(2), m.group(3).strip()
-        if name in ARRAYS:
+        if name in self.arrays:
             return self._scan_array(i, name, op, rest)
         self._scan_scalar(i, name, op, rest)
         return i + 1
@@ -226,8 +231,8 @@ class EnvDoc:
             difflib.unified_diff(
                 self.original.splitlines(keepends=True),
                 self.text.splitlines(keepends=True),
-                "ntpd-rs.env (on the Firewalla)",
-                "ntpd-rs.env (edited)",
+                f"{self.daemon.env_name} (on the Firewalla)",
+                f"{self.daemon.env_name} (edited)",
             )
         )
 
@@ -278,7 +283,7 @@ class EnvDoc:
         """Append an enabled entry to an array (creating the array if the file has none)."""
         self._need_editable()
         self._check_text(text)
-        if name not in ARRAYS:
+        if name not in self.arrays:
             raise EnvEditError(f"unknown list: {name}")
         if name not in self._blocks:
             lines = list(self.lines)
@@ -357,7 +362,7 @@ class EnvDoc:
     def set_scalar(self, name: str, value: str) -> None:
         """Set ``NAME="value"``, replacing the line or appending one."""
         self._need_editable()
-        if name not in SCALARS:
+        if name not in self.scalars:
             raise EnvEditError(f"{name} cannot be changed here")
         if not re.fullmatch(_SAFE + "*", value):
             raise EnvEditError("the value contains characters that are not allowed")

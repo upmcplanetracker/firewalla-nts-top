@@ -1,7 +1,7 @@
 """A compact, machine-readable view of the Firewalla's time health.
 
 Used by ``ntstop healthcheck --strict`` and by the web server's ``/status.json`` (for dashboard
-widgets such as gethomepage's customapi, or an uptime monitor). Read-only: ``ntp-ctl status``
+widgets such as gethomepage's customapi, or an uptime monitor). Read-only: the daemon's status
 comes from the shared cache, the NTS script's ``--status`` at most every ``SETUP_POLL_MINUTES``.
 """
 
@@ -19,6 +19,7 @@ from aiohttp import web
 
 from ntstop import __version__, checks, release
 from ntstop.config import Config
+from ntstop.daemon import NTPD_RS, Daemon
 from ntstop.fw import CACHE_TTL, Firewalla, FwError
 from ntstop.model import NtpStatus, SetupStatus
 
@@ -43,6 +44,7 @@ def build(
     ntp_error: str = "",
     setup_error: str = "",
     newest_script: str = "",
+    daemon: Daemon | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
     """The ``/status.json`` document (pure; ``now`` is the epoch for the timestamp)."""
@@ -53,6 +55,7 @@ def build(
         ntp_error=ntp_error,
         setup_error=setup_error,
         newest_script=newest_script,
+        daemon=daemon,
     )
     counts = {level: sum(r.level == level for r in rows) for level in ("pass", "warn", "fail")}
     doc: dict[str, Any] = {
@@ -92,10 +95,13 @@ def build(
         doc.update(
             script_version=setup.script_version or None,
             daemon_active=setup.daemon_active,
-            ntpd_rs_version=setup.package_version,
+            daemon=setup.daemon.kind,
+            daemon_version=setup.package_version,
             env_valid=setup.env_valid,
             pending_apply=setup.pending,
         )
+        if setup.daemon is NTPD_RS:  # the name of daemon_version before there was Statime
+            doc["ntpd_rs_version"] = setup.package_version
     return doc
 
 
@@ -127,6 +133,9 @@ class StatusService:
         wait = self.cfg.setup_poll_minutes * 60.0 if max_age is None else max_age
         if self._setup_error:
             wait = min(wait, SETUP_RETRY)
+        if self._setup is not None and self._setup.daemon is not self.fw.daemon:
+            # It moved to the other daemon: what the old script said is over.
+            self._setup, self._setup_at = None, float("-inf")
         if time.monotonic() - self._setup_at >= wait:
             try:
                 self._setup, self._setup_error = self.fw.setup_status(), ""
@@ -144,14 +153,15 @@ class StatusService:
             m.setup,
             ntp_error=m.ntp_error,
             setup_error=m.setup_error,
-            newest_script=release.newest_script(self.cfg),
+            newest_script=release.newest_script(self.cfg, daemon=self.fw.daemon),
+            daemon=self.fw.daemon,
         )
 
     def measure(self, max_setup_age: float | None = None) -> Measured:
         """The current state (blocking). ``max_setup_age``: seconds an answer of the script's
         ``--status`` may be old, instead of ``SETUP_POLL_MINUTES``.
 
-        A failure is shared for ``CACHE_TTL`` seconds, as good answers are by the ``ntp-ctl``
+        A failure is shared for ``CACHE_TTL`` seconds, as good answers are by the status
         cache: with the Firewalla unreachable each call takes up to 30 s, and monitors that time
         out and ask again would otherwise queue up behind the lock without end."""
         with self._lock:

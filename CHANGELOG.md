@@ -3,6 +3,26 @@
 Breaking changes and security fixes, newest first. For everything else, see the
 [releases](https://github.com/upmcplanetracker/firewalla-nts-top/releases).
 
+## v1.4.0
+
+No breaking changes, and nothing to change in your Quadlet, compose or env file.
+
+**New**
+
+- **Works with Statime 2.x as well as ntpd-rs 1.x.** nts-top looks with every poll which of the two
+  the Firewalla runs, and uses the script, env file and status command of that one. After you switch
+  with [statime-for-firewalla](https://github.com/upmcplanetracker/statime-for-firewalla), nts-top
+  carries on by itself; see [Switching](docs/FIREWALLA.md#switching-from-ntpd-rs-to-statime).
+  Statime 2.0 is still a beta.
+- **4 Hosts** also reads computers that run Statime. With a `command="ntp-ctl status"` in
+  `authorized_keys`, change that line when the computer moves ([docs/LAN.md](docs/LAN.md)).
+- `NTS_DAEMON` fixes the daemon, if you don't want it looked up.
+- `/status.json` has `daemon` and `daemon_version`. `ntpd_rs_version` stays, but only with ntpd-rs.
+
+**Fixed**
+
+- Closing a page at the wrong moment could end it with an error instead of quietly.
+
 ## v1.3.3
 
 No breaking changes, and the app works as before.

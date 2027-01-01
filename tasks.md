@@ -142,3 +142,13 @@ Current: plan.md. Never push to `main`; branch + PR.
 - [x] new pictures from v1.3.2 with made-up data: Status, Day, Check, Config
 - [x] docs compared with the code: settings, `/status.json` fields, views
 - [x] PR -> `main` (docs only, no version)
+
+## R. ntpd-rs or Statime (plan.md section 27, branch `feat/statime-support`)
+- [x] look at the output of the real Statime beta: before, during and after the first sync
+- [x] `ntstop/daemon.py`, detection in the status call, Statime parser
+- [x] env file, fields, checks, alerts, `/status.json`, release check, Hosts view for both
+- [x] open page follows a switch, also with unsaved changes
+- [x] tests, and a run against the real script and the real daemon
+- [x] docs, CHANGELOG.md, version 1.4.0
+- [x] PR -> `main`
+- [ ] on a Firewalla that has been switched over

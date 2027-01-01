@@ -3,7 +3,7 @@
 ``ntstop``              TUI (default; ``podman exec -it firewalla-nts-top ntstop``)
 ``ntstop web``          serve the TUI over HTTP via textual-serve (container default)
 ``ntstop check-config`` validate the environment and exit
-``ntstop healthcheck``  exit 0 if the Firewalla answers ``ntp-ctl status``
+``ntstop healthcheck``  exit 0 if the Firewalla's time daemon answers
 ``ntstop healthcheck --strict``  ... and it is synchronized with at least 3 sources answering
 ``ntstop test-alert``   send a test message to ``NOTIFY_URL``
 ``ntstop version``      print the version
@@ -221,7 +221,7 @@ def _check_config(_args: list[str]) -> int:
 
 
 def _healthcheck(args: list[str]) -> int:
-    """Healthy when the Firewalla answers ``ntp-ctl status`` (reuses the shared 15 s cache).
+    """Healthy when the Firewalla's time daemon answers (reuses the shared 15 s cache).
 
     ``--strict``: also synchronized, with at least 3 sources answering."""
     if args not in ([], ["--strict"]):

@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from ntstop import config
+from ntstop.daemon import NTPD_RS, STATIME
 
 
 def test_defaults(make_cfg) -> None:
@@ -13,8 +14,27 @@ def test_defaults(make_cfg) -> None:
     assert cfg.web_port == 8084
     assert cfg.web_hosts == ("127.0.0.1", "::1")
     assert not cfg.config_edit
-    assert cfg.nts_script.endswith("install_and_enforce_ntpd-rs.sh")
-    assert cfg.env_dir == "/home/pi/.firewalla/config"
+    assert cfg.script_for(NTPD_RS).endswith("/post_main.d/install_and_enforce_ntpd-rs.sh")
+    assert cfg.script_for(STATIME).endswith("/post_main.d/install_and_enforce_statime.sh")
+    assert cfg.env_file_for(STATIME) == "/home/pi/.firewalla/config/statime.env"
+    assert cfg.ctl_config_for(STATIME) == "/etc/statime/statime.toml"
+
+
+def test_standard_paths_of_either_daemon_count_as_not_set(make_cfg) -> None:
+    """Settings written for ntpd-rs must keep working when the box moves to Statime."""
+    cfg = make_cfg(
+        NTS_SCRIPT=NTPD_RS.script,
+        NTS_ENV_FILE=NTPD_RS.env_file,
+        NTP_CTL_CONFIG=NTPD_RS.ctl_config,
+        LAN_NTP_CTL="ntp-ctl",
+    )
+    assert cfg.script_for(STATIME) == STATIME.script
+    assert cfg.env_file_for(STATIME) == STATIME.env_file
+    assert cfg.ctl_config_for(STATIME) == STATIME.ctl_config
+    assert cfg.lan_ntp_ctl == ""
+    own = make_cfg(NTS_SCRIPT="/opt/nts.sh", LAN_NTP_CTL="/opt/bin/statime")
+    assert own.script_for(STATIME) == own.script_for(NTPD_RS) == "/opt/nts.sh"
+    assert own.lan_ntp_ctl == "/opt/bin/statime"
 
 
 def test_edit_gating(make_cfg) -> None:
@@ -37,6 +57,7 @@ def test_edit_gating(make_cfg) -> None:
         ("POLL_SECONDS", "5"),
         ("POLL_SECONDS", "abc"),
         ("NTS_SCRIPT", "relative/path.sh"),
+        ("NTS_DAEMON", "chrony"),
         ("NTS_ENV_FILE", "/tmp/x;rm"),
         ("CONFIG_EDIT", "maybe"),
         ("WEB_BIND", "nonsense"),

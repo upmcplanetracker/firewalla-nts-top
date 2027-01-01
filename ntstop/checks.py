@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ntstop.daemon import NTPD_RS, Daemon
 from ntstop.model import SUPPORTED_API, CheckRow, NtpStatus, SetupStatus
 from ntstop.release import version_key
 
@@ -35,14 +36,20 @@ def build(
     ntp_error: str = "",
     setup_error: str = "",
     newest_script: str = "",
+    daemon: Daemon | None = None,
 ) -> list[CheckRow]:
     """All Check rows for the latest measurements (either side may be missing).
 
+    ``daemon`` is the one to name while the script has not answered.
     ``newest_script`` is the newest release of the NTS script, if that is known.
     ``ntp_error`` / ``setup_error`` say why the latest call failed. With an older answer still at
     hand its rows are shown, but a FAIL row says they are old."""
     rows: list[CheckRow] = []
     add = rows.append
+    if setup is not None:
+        daemon = setup.daemon
+    elif daemon is None:
+        daemon = ntp.daemon if ntp is not None else NTPD_RS
 
     # ---- script and daemon (needs --status --json)
     if setup is None:
@@ -52,7 +59,7 @@ def build(
                 "NTS script interface",
                 "fail",
                 setup_error or "no answer yet",
-                "Update install_and_enforce_ntpd-rs.sh on the Firewalla to a version with "
+                f"Update {daemon.script_name} on the Firewalla to a version with "
                 "--status --json, and check that SSH and passwordless sudo work.",
             )
         )
@@ -92,15 +99,19 @@ def build(
                     "Env file location",
                     "fail",
                     f"{setup.env_path} is the old location, deleted at every reboot",
-                    "Move it to /home/pi/.firewalla/config/ntpd-rs.env, then run --update-config.",
+                    f"Move it to {daemon.env_file}, then run --update-config.",
                 )
             )
         if setup.last_install is not None:
             add(_last_install(setup))
 
-    # ---- time (needs ntp-ctl status)
+    # ---- time (needs the daemon's status)
     if ntp is None:
-        add(CheckRow("sync", "Synchronized", "fail", ntp_error or "no status from ntp-ctl", ""))
+        add(
+            CheckRow(
+                "sync", "Synchronized", "fail", ntp_error or f"no answer to {daemon.status_cmd}", ""
+            )
+        )
     else:
         if ntp_error:
             add(
@@ -109,8 +120,9 @@ def build(
                     "Time status is current",
                     "fail",
                     f"last call failed: {ntp_error}",
-                    "The time rows below are from the last call that worked. ntpd-rs may be down "
-                    "(see 'ntpd-rs running') or the Firewalla unreachable.",
+                    "The time rows below are from the last call that worked. "
+                    f"{daemon.label} may be down (see '{daemon.label} running') or the Firewalla "
+                    "unreachable.",
                 )
             )
         add(_synced(ntp))
@@ -124,21 +136,21 @@ def build(
                 "rtt",
                 "SSH round trip",
                 "pass" if ntp.rtt < SLOW_RTT else "warn",
-                f"{ntp.rtt * 1000:.0f} ms" + (" (used sudo for ntp-ctl)" if ntp.used_sudo else ""),
+                f"{ntp.rtt * 1000:.0f} ms"
+                + (" (used sudo for the status)" if ntp.used_sudo else ""),
             )
         )
     return rows
 
 
 def _daemon(s: SetupStatus) -> CheckRow:
+    title = f"{s.daemon.label} running"
     if not s.package_installed:
-        return CheckRow(
-            "daemon", "ntpd-rs running", "fail", "package not installed", "Run the installer."
-        )
+        return CheckRow("daemon", title, "fail", "package not installed", "Run the installer.")
     if not s.daemon_active:
         return CheckRow(
             "daemon",
-            "ntpd-rs running",
+            title,
             "fail",
             f"{s.daemon_unit} is not active",
             "LAN NTP is not intercepted while it is down. Run the installer or --update-config.",
@@ -146,14 +158,12 @@ def _daemon(s: SetupStatus) -> CheckRow:
     if not s.daemon_enabled:
         return CheckRow(
             "daemon",
-            "ntpd-rs running",
+            title,
             "warn",
             "running but not enabled at boot",
             "Re-run the installer.",
         )
-    return CheckRow(
-        "daemon", "ntpd-rs running", "pass", f"{s.daemon_unit}, up {_age(s.daemon_age_s)}"
-    )
+    return CheckRow("daemon", title, "pass", f"{s.daemon_unit}, up {_age(s.daemon_age_s)}")
 
 
 def _script_version(s: SetupStatus, newest: str) -> CheckRow:
@@ -171,21 +181,22 @@ def _script_version(s: SetupStatus, newest: str) -> CheckRow:
         f"{shown}; {newest} is out",
         "On the Firewalla: run the script with --self-update, then without options."
         if "self-update" in s.features
-        else "Install it again as in the Quick start of ntpd-rs-nts-for-firewalla. "
+        else f"Install it again as in the Quick start of {s.daemon.project}. "
         "Your server list is kept.",
     )
 
 
 def _version(s: SetupStatus) -> CheckRow:
-    v = s.package_version
-    if v.startswith("1."):
-        return CheckRow("version", "ntpd-rs version", "pass", v)
+    v, d = s.package_version, s.daemon
+    title = f"{d.label} version"
+    if v.startswith(d.major):
+        return CheckRow("version", title, "pass", v)
     return CheckRow(
         "version",
-        "ntpd-rs version",
+        title,
         "warn",
         v or "unknown",
-        "The installer supports ntpd-rs 1.x only.",
+        f"The installer supports {d.label} {d.major}x only.",
     )
 
 
@@ -229,7 +240,8 @@ def _last_install(s: SetupStatus) -> CheckRow:
             "Last save",
             "warn",
             f"{what}: file installed, apply failed (exit {li.rc})",
-            "ntpd-rs kept its previous config. Fix the file and apply again, or restore a backup.",
+            f"{s.daemon.label} kept its previous config. Fix the file and apply again, or restore "
+            "a backup.",
         )
     return CheckRow(
         "last-save",
@@ -283,7 +295,7 @@ def _intercept(s: SetupStatus) -> list[CheckRow]:
                     "fail",
                     "chain or PREROUTING jump missing" if not ch.chain else "no rules",
                     "LAN clients use their own servers. The script turns the intercept off while "
-                    "ntpd-rs is down; re-run it once the daemon runs.",
+                    f"{s.daemon.label} is down; re-run it once the daemon runs.",
                 )
             )
         else:
@@ -310,15 +322,17 @@ def _synced(n: NtpStatus) -> CheckRow:
 
 def _sources(n: NtpStatus) -> CheckRow:
     ok = reachable(n)
-    total = len(n.sources)
+    detail = f"{len(ok)} of {len(n.sources)}"
+    if any(s.used is not None for s in n.sources):
+        detail += f", {sum(bool(s.used) for s in n.sources)} in use"
     if len(ok) >= MIN_SOURCES:
-        return CheckRow("sources", "Time sources reachable", "pass", f"{len(ok)} of {total}")
+        return CheckRow("sources", "Time sources reachable", "pass", detail)
     level = "warn" if ok else "fail"
     return CheckRow(
         "sources",
         "Time sources reachable",
         level,
-        f"{len(ok)} of {total}",
+        detail,
         f"At least {MIN_SOURCES} are recommended. Run 'Test NTS servers' (v) to find dead ones.",
     )
 
@@ -329,6 +343,19 @@ def _nts(n: NtpStatus) -> CheckRow:
     plain = [s.name for s in n.sources if not s.nts]
     if plain:
         return CheckRow("nts", "NTS on every source", "warn", "plain NTP: " + ", ".join(plain))
+    journal = f"The key exchange may be failing; see journalctl -u {n.daemon.unit}."
+    if not n.daemon.cookies:
+        # Statime lists no cookies, but it has a server's address only after the key exchange.
+        none = [s.name for s in n.sources if not s.address]
+        return CheckRow(
+            "nts",
+            "NTS on every source",
+            "warn" if none else "pass",
+            "not connected: " + ", ".join(none)
+            if none
+            else f"{len(n.sources)} of {len(n.sources)} NTS",
+            journal if none else "",
+        )
     low = [s.name for s in n.sources if s.cookies is None or s.cookies[0] < 1]
     if low:
         return CheckRow(
@@ -336,7 +363,7 @@ def _nts(n: NtpStatus) -> CheckRow:
             "NTS on every source",
             "warn",
             "no cookies yet: " + ", ".join(low),
-            "The key exchange may be failing; see journalctl -u ntpd-rs.",
+            journal,
         )
     few = [s.name for s in n.sources if s.cookies and s.cookies[0] < LOW_COOKIES]
     detail = f"{len(n.sources)} of {len(n.sources)} NTS with cookies"
@@ -375,7 +402,8 @@ def _nak(n: NtpStatus, prev: int | None) -> CheckRow:
         "No NTS NAKs to LAN clients",
         "warn" if grew else "info",
         f"{total} total" + (" and growing" if grew else ""),
-        "A LAN device uses NTS and is being intercepted. List its MAC in NTPD_RS_INTERCEPT_EXEMPT.",
+        "A LAN device uses NTS and is being intercepted. List its MAC in "
+        f"{n.daemon.prefix}INTERCEPT_EXEMPT.",
     )
 
 

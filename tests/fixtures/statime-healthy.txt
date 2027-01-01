@@ -1,0 +1,121 @@
+##STATUS
+{
+  "offset_s": -0.0001852857267424402,
+  "offset_uncertainty_s": 0.00018491799765423,
+  "delay_s": 0.0108,
+  "stratum": 2
+}
+
+##SOURCES
+[
+  {
+    "id": "2",
+    "name": "ntppool1.time.nl:4460",
+    "kind": "NTP (with NTS)",
+    "desired_count": 1,
+    "links": [
+      {
+        "id": "2/1",
+        "name": "94.198.159.15:123",
+        "active": true,
+        "offset_s": -0.000165,
+        "delay_s": 0.0108,
+        "age_last_measurement_s": 41.2,
+        "request_interval_s": 65.379171203
+      }
+    ]
+  },
+  {
+    "id": "1",
+    "name": "time.cloudflare.com:4460",
+    "kind": "NTP (with NTS)",
+    "desired_count": 1,
+    "links": [
+      {
+        "id": "1/0",
+        "name": "162.159.200.1:123",
+        "active": true,
+        "offset_s": 0.001761,
+        "delay_s": 0.011394,
+        "age_last_measurement_s": 34.949771,
+        "request_interval_s": 65.1
+      }
+    ]
+  },
+  {
+    "id": "3",
+    "name": "ohio.time.system76.com:4460",
+    "kind": "NTP (with NTS)",
+    "desired_count": 1,
+    "links": [
+      {
+        "id": "3/2",
+        "name": "3.134.129.152:123",
+        "active": false,
+        "offset_s": 0.000402,
+        "delay_s": 0.0312,
+        "age_last_measurement_s": 300.0,
+        "request_interval_s": 66.9
+      }
+    ]
+  },
+  {
+    "id": "4",
+    "name": "gone.example.org:4460",
+    "kind": "NTP (with NTS)",
+    "desired_count": 1,
+    "links": []
+  },
+  {
+    "id": "5",
+    "name": "srv.example.org.:4460",
+    "kind": "NTP pool (with NTS)",
+    "desired_count": 3,
+    "links": [
+      {
+        "id": "5/12",
+        "name": "[2001:db8::12]:123",
+        "active": true,
+        "offset_s": 0.0008,
+        "delay_s": 0.02,
+        "age_last_measurement_s": 10.0,
+        "request_interval_s": 128.4
+      },
+      {
+        "id": "5/4",
+        "name": "192.0.2.4:123",
+        "active": false,
+        "offset_s": 0.0,
+        "age_last_measurement_s": 10.0,
+        "request_interval_s": 64.2
+      }
+    ]
+  }
+]
+
+##SERVERS
+NTP: 192.168.1.1:123
+	Received		311
+	Accepted		311
+	Denied		0
+	Ignored		0
+	Response send errors	0
+	NTS NAK		0
+	Rate limited		0
+	NTS Received		0
+	NTS Accepted		0
+	NTS Denied		0
+	NTS Rate limited	0
+
+NTP: [fd12:3456:789a::1]:123
+	Received		12
+	Accepted		8
+	Denied		0
+	Ignored		0
+	Response send errors	0
+	NTS NAK		4
+	Rate limited		0
+	NTS Received		0
+	NTS Accepted		0
+	NTS Denied		0
+	NTS Rate limited	0

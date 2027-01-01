@@ -6,16 +6,19 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from ntstop.daemon import DAEMONS, NTPD_RS, Daemon
+
 SUPPORTED_API = 1  # the NTS script's `--status --json` "api" this version understands
 
 
 @dataclass(frozen=True, slots=True)
 class SyncStatus:
-    """The "Synchronization status" block of ``ntp-ctl status``."""
+    """The "Synchronization status" block of the daemon's status."""
 
-    dispersion: float | None = None
+    dispersion: float | None = None  # Statime calls it the uncertainty of the offset
     delay: float | None = None
     stratum: int | None = None
+    offset: float | None = None  # seconds, of the clock itself (Statime only)
 
     @property
     def synced(self) -> bool:
@@ -27,8 +30,8 @@ class SyncStatus:
 class Source:
     """One upstream time source."""
 
-    name: str  # as ntp-ctl prints it, e.g. "time.cloudflare.com:4460"
-    address: str  # the IP:port it resolved to
+    name: str  # as the daemon prints it, e.g. "time.cloudflare.com:4460"
+    address: str  # the IP:port it resolved to; empty while Statime has none
     nts: bool
     kind: str = ""  # extra bracket text such as "NTS" or "NTS pool"
     index: int | None = None
@@ -40,6 +43,7 @@ class Source:
     root_dispersion: float | None = None
     root_delay: float | None = None
     cookies: tuple[int, int] | None = None  # (available, total)
+    used: bool | None = None  # the daemon steers by it (None: it does not say)
 
     @property
     def key(self) -> str:
@@ -49,7 +53,7 @@ class Source:
 
 @dataclass(frozen=True, slots=True)
 class ServerStats:
-    """The counters ntpd-rs keeps for one local listen address."""
+    """The counters the daemon keeps for one local listen address."""
 
     address: str
     counters: dict[str, int] = field(default_factory=dict)
@@ -57,7 +61,7 @@ class ServerStats:
 
 @dataclass(frozen=True, slots=True)
 class NtpStatus:
-    """One parsed ``ntp-ctl status`` plus what was measured around it."""
+    """One parsed status of the daemon plus what was measured around it."""
 
     sync: SyncStatus
     sources: tuple[Source, ...]
@@ -66,6 +70,7 @@ class NtpStatus:
     local_time: float = 0.0  # this host's clock halfway through the same SSH call
     rtt: float = 0.0  # seconds the whole SSH round trip took
     used_sudo: bool = False
+    daemon: Daemon = NTPD_RS
 
     @property
     def skew(self) -> float | None:
@@ -219,6 +224,11 @@ class SetupStatus:
     env_legacy: bool = False  # the env file in use is the one Firewalla deletes at reboot
     last_install: LastInstall | None = None
 
+    @property
+    def daemon(self) -> Daemon:
+        """The daemon the script manages."""
+        return DAEMONS.get(self.daemon_kind, NTPD_RS)
+
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> SetupStatus:
         """Parse the document; unknown or missing keys fall back to defaults."""
@@ -282,11 +292,12 @@ class EnvFile:
     sha256: str
     path: str
     exists: bool = True
+    daemon: Daemon = NTPD_RS  # whose file it is
 
 
 @dataclass(frozen=True, slots=True)
 class Backup:
-    """A ``ntpd-rs.env.bak-*`` file next to the env file."""
+    """A ``<env file>.bak-*`` file next to the env file."""
 
     name: str
     path: str

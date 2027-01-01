@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import re
 
-from ntstop.backends.base import Capabilities, ParseError
+from ntstop.backends.base import Parsed, ParseError
 from ntstop.model import ServerStats, Source, SyncStatus
 
 _HEADER = re.compile(r"^(Synchronization status|Sources|Servers):\s*$")
@@ -82,18 +82,9 @@ def _source_from(header: re.Match[str], fields: dict[str, str]) -> Source:
 
 
 class NtpdRs:
-    """ntpd-rs 1.x: restart on apply, TOML config."""
+    """ntpd-rs 1.x."""
 
-    kind = "ntpd-rs"
-    capabilities = Capabilities(live_reload=False, config_format="toml")
-
-    def status_args(self) -> list[str]:
-        """``ntp-ctl status``."""
-        return ["status"]
-
-    def parse_status(
-        self, text: str
-    ) -> tuple[SyncStatus, tuple[Source, ...], tuple[ServerStats, ...]]:
+    def parse_status(self, text: str) -> Parsed:
         """Parse ``ntp-ctl status`` output."""
         lines = text.splitlines()[:_MAX_LINES]
         section = ""

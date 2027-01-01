@@ -2,7 +2,7 @@
 
 Off until ``NOTIFY_URL`` is set. Runs as a thread of ``ntstop web`` (nts-top has no daemon) and
 asks the same :class:`~ntstop.summary.StatusService` as ``/status.json``. A condition must hold for
-``NOTIFY_AFTER_MINUTES`` before it is sent: after a restart ntpd-rs is unsynchronized for some
+``NOTIFY_AFTER_MINUTES`` before it is sent: after a restart the daemon is unsynchronized for some
 minutes. It is repeated every ``NOTIFY_COOLDOWN_HOURS`` while it lasts, and followed by one
 "resolved" message. What has been sent is kept in memory only, so a container restart starts over:
 a condition that is still there is sent again.
@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 
 from ntstop import checks
 from ntstop.config import Config
+from ntstop.daemon import NTPD_RS, Daemon
 from ntstop.model import SetupStatus
 from ntstop.summary import Measured, StatusService
 
@@ -37,11 +38,12 @@ FIRST_CHECK = 30.0  # seconds after the start
 RETRY = 60.0  # seconds until a message that could not be sent is tried again
 POOL_COUNT = 4  # servers per pool when the entry gives no count (the NTS script's default)
 
+# {label} and {env} depend on the daemon that runs
 TITLES = {
     "status": "time status can't be read",
     "script": "NTS script does not answer",
-    "daemon": "ntpd-rs is not running",
-    "env": "ntpd-rs.env is not valid",
+    "daemon": "{label} is not running",
+    "env": "{env} is not valid",
     "intercept": "NTP intercept is off",
     "sync": "clock not synchronized",
     "sources": "too few time sources",
@@ -67,12 +69,18 @@ class Findings:
 
     active: dict[str, str] = field(default_factory=dict)  # key -> message
     judged: set[str] = field(default_factory=set)
+    daemon: Daemon = NTPD_RS  # the one the titles name
 
     def judge(self, key: str, problem: str = "") -> None:
         """Record that ``key`` was looked at, and the ``problem`` if there is one."""
         self.judged.add(key)
         if problem:
             self.active[key] = problem
+
+
+def title(key: str, daemon: Daemon) -> str:
+    """The title of a condition."""
+    return TITLES[key].format(label=daemon.label, env=daemon.env_name)
 
 
 def configured_sources(setup: SetupStatus | None) -> int | None:
@@ -92,11 +100,16 @@ def evaluate(m: Measured) -> Findings:
     setup = m.setup if not m.setup_error else None  # an old answer says nothing about now
     down = False
     if setup is not None:
+        f.daemon = setup.daemon
+    elif m.ntp is not None:
+        f.daemon = m.ntp.daemon
+    label = f.daemon.label
+    if setup is not None:
         f.judge("script")
         down = not setup.daemon_active
         f.judge(
             "daemon",
-            f"{setup.daemon_unit or 'ntpd-rs'} is not active. The NTP intercept is off while it is "
+            f"{setup.daemon_unit or label} is not active. The NTP intercept is off while it is "
             "down, so LAN clients use their own time servers."
             if down
             else "",
@@ -114,8 +127,8 @@ def evaluate(m: Measured) -> Findings:
                 "intercept",
                 ""
                 if v4.chain and v4.jump and v4.rules > 0
-                else "ntpd-rs runs, but the IPv4 redirect rules are missing: LAN clients use their "
-                "own time servers. Run the NTS script with --update-config.",
+                else f"{label} runs, but the IPv4 redirect rules are missing: LAN clients use "
+                "their own time servers. Run the NTS script with --update-config.",
             )
     elif m.ntp is not None and not m.ntp_error:
         f.judge("script", f"--status failed: {m.setup_error or 'no answer'}")
@@ -159,7 +172,8 @@ class Tracker:
         for key in found.judged - found.active.keys():
             self._since.pop(key, None)
             if key in self._sent:
-                done = Alert(key, f"{self.name}: resolved: {TITLES[key]}", "This has cleared.")
+                what = title(key, found.daemon)
+                done = Alert(key, f"{self.name}: resolved: {what}", "This has cleared.")
                 if _deliver(send, done, resolved=True):
                     del self._sent[key]
                 else:
@@ -170,7 +184,8 @@ class Tracker:
             last = self._sent.get(key)
             if last is not None and now - last < self.cooldown:
                 continue
-            if _deliver(send, Alert(key, f"{self.name}: {TITLES[key]}", message), resolved=False):
+            alert = Alert(key, f"{self.name}: {title(key, found.daemon)}", message)
+            if _deliver(send, alert, resolved=False):
                 self._sent[key] = now
             else:
                 ok = False
